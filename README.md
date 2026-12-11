@@ -1,0 +1,2 @@
+# Mini-gpt research
+This repository contains the code and resources for the Mini-GPT research project. The goal of this is to develop and train a small LLM investigating the various aspects of language modeling, including architecture design, training techniques, and evaluation metrics.
