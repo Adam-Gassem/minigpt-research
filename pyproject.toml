@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A small GPT from scratch and a controlled study of hyper-connections (HC) and manifold-constrained hyper-connections (mHC)"
 readme = "README.md"
 authors = [
-    { name = "Adam Gassem", email = "adam.gassem@ensta.fr" }
+    { name = "Adam Gassem", email = "adam.gassem@ensta-paris.fr" }
 ]
 requires-python = ">=3.12"
 dependencies = [
