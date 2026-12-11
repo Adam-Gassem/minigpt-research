@@ -222,3 +222,13 @@ __marimo__/
 # Streamlit
 .streamlit/secrets.toml
 notebooks/
+# Project artifacts
+data/
+checkpoints/
+runs/
+wandb/
+*.bin
+*.pt
+
+# Private planning notes
+project.md
