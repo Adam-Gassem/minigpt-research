@@ -71,6 +71,10 @@ def main() -> None:
         train_data, val_data, tokenizer = load_shakespeare()
         tokenizer_name = "char"
     splits = {"train": train_data, "val": val_data}
+    # Bits per byte divides out the tokenizer, so models with different tokenizers compare.
+    # bpb = (mean loss in nats) * tokens / (bytes * ln 2), using the val split's byte count.
+    n_val_bytes = len(tokenizer.decode(val_data.tolist()).encode("utf-8"))
+    bpb_factor = len(val_data) / (n_val_bytes * math.log(2))
 
     model = BigramLM(tokenizer.vocab_size).to(args.device)
     n_params = sum(p.numel() for p in model.parameters())
@@ -88,6 +92,7 @@ def main() -> None:
             "lr",
             "eval_train_loss",
             "val_loss",
+            "val_bpb",
             "elapsed_s",
         ],
         config={
@@ -96,6 +101,7 @@ def main() -> None:
             "vocab_size": tokenizer.vocab_size,
             "n_train_tokens": len(train_data),
             "n_val_tokens": len(val_data),
+            "n_val_bytes": n_val_bytes,
             "n_params": n_params,
             **git_info(),
         },
@@ -117,11 +123,12 @@ def main() -> None:
                 tokens=step * tokens_per_step,
                 eval_train_loss=losses["train"],
                 val_loss=losses["val"],
+                val_bpb=losses["val"] * bpb_factor,
                 elapsed_s=elapsed,
             )
             print(
                 f"step {step:5d} | train {losses['train']:.4f} | val {losses['val']:.4f} "
-                f"| {elapsed:.1f}s"
+                f"| val bpb {losses['val'] * bpb_factor:.4f} | {elapsed:.1f}s"
             )
         if step == args.steps:
             break
@@ -148,7 +155,9 @@ def main() -> None:
     prompt = torch.tensor([tokenizer.encode("\n")], device=args.device)
     sample = tokenizer.decode(generate(model, prompt, max_new_tokens=300)[0].tolist())
     print("\n--- sample ---\n" + sample)
-    logger.summary(final_val_loss=losses["val"], sample=sample)
+    logger.summary(
+        final_val_loss=losses["val"], final_val_bpb=losses["val"] * bpb_factor, sample=sample
+    )
     logger.close()
     print(f"\nlogs: {logger.run_dir}/metrics.csv")
 
