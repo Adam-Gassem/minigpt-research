@@ -44,6 +44,7 @@ def load_shakespeare(
     path = Path(data_dir) / "shakespeare" / "input.txt"
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
+        # download the file itself if it doesn't exist
         urllib.request.urlretrieve(SHAKESPEARE_URL, path)
     text = path.read_text(encoding="utf-8")
 
