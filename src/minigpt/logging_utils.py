@@ -4,8 +4,25 @@ from __future__ import annotations
 
 import csv
 import json
+import subprocess
 from pathlib import Path
 from typing import Any
+
+
+def git_info() -> dict[str, Any]:
+    """Commit hash and whether the working tree had uncommitted changes when the run started."""
+    try:
+        commit = subprocess.run(
+            ["git", "rev-parse", "HEAD"], capture_output=True, text=True, check=True
+        ).stdout.strip()
+        dirty = bool(
+            subprocess.run(
+                ["git", "status", "--porcelain"], capture_output=True, text=True, check=True
+            ).stdout.strip()
+        )
+    except (OSError, subprocess.CalledProcessError):
+        return {"git_commit": None, "git_dirty": None}
+    return {"git_commit": commit, "git_dirty": dirty}
 
 
 class RunLogger:
@@ -23,6 +40,7 @@ class RunLogger:
         use_wandb: bool = False,
         wandb_project: str = "minigpt",
         run_name: str | None = None,
+        tags: list[str] | None = None,
     ) -> None:
         self.run_dir = run_dir
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -37,7 +55,11 @@ class RunLogger:
             import wandb  # imported lazily: the CSV path works without a wandb account
 
             self._wandb_run = wandb.init(
-                project=wandb_project, name=run_name, config=config, dir=str(run_dir)
+                project=wandb_project,
+                name=run_name,
+                config=config,
+                tags=tags,
+                dir=str(run_dir),
             )
 
     def log(self, step: int, **metrics: float) -> None:

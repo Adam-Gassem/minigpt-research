@@ -18,12 +18,13 @@ from pathlib import Path
 import torch
 
 from minigpt.data import get_batch, load_shakespeare
-from minigpt.logging_utils import RunLogger
+from minigpt.logging_utils import RunLogger, git_info
 from minigpt.model import BigramLM, generate
 
 
 def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
+    p.add_argument("--dataset", choices=["shakespeare"], default="shakespeare")
     p.add_argument("--model", choices=["bigram"], default="bigram")
     p.add_argument("--steps", type=int, default=3000)
     p.add_argument("--batch-size", type=int, default=64)
@@ -34,13 +35,13 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--log-interval", type=int, default=50, help="steps between train-loss logs")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    p.add_argument("--run-name", default=None, help="default: <model>-s<seed>-<timestamp>")
+    p.add_argument("--run-name", default=None, help="default: <dataset>-<model>-s<seed>-<time>")
     p.add_argument("--runs-dir", default="runs")
     p.add_argument("--wandb", action="store_true", help="also log to Weights & Biases")
     p.add_argument("--wandb-project", default="minigpt")
     args = p.parse_args()
     if args.run_name is None:
-        args.run_name = f"{args.model}-s{args.seed}-{datetime.now():%Y%m%d-%H%M%S}"
+        args.run_name = f"{args.dataset}-{args.model}-s{args.seed}-{datetime.now():%Y%m%d-%H%M%S}"
     return args
 
 
@@ -66,13 +67,15 @@ def main() -> None:
     # Separate random stream for evaluation, so evaluating doesn't change the training batches.
     eval_gen = torch.Generator().manual_seed(args.seed + 1)
 
-    train_data, val_data, tokenizer = load_shakespeare()
+    if args.dataset == "shakespeare":
+        train_data, val_data, tokenizer = load_shakespeare()
+        tokenizer_name = "char"
     splits = {"train": train_data, "val": val_data}
 
     model = BigramLM(tokenizer.vocab_size).to(args.device)
     n_params = sum(p.numel() for p in model.parameters())
     print(
-        f"run={args.run_name} model={args.model} params={n_params:,} "
+        f"run={args.run_name} dataset={args.dataset} model={args.model} params={n_params:,} "
         f"vocab={tokenizer.vocab_size} uniform-loss=ln(V)={math.log(tokenizer.vocab_size):.3f}"
     )
 
@@ -87,7 +90,16 @@ def main() -> None:
             "val_loss",
             "elapsed_s",
         ],
-        config={**vars(args), "n_params": n_params, "vocab_size": tokenizer.vocab_size},
+        config={
+            **vars(args),
+            "tokenizer": tokenizer_name,
+            "vocab_size": tokenizer.vocab_size,
+            "n_train_tokens": len(train_data),
+            "n_val_tokens": len(val_data),
+            "n_params": n_params,
+            **git_info(),
+        },
+        tags=[args.dataset, args.model],
         use_wandb=args.wandb,
         wandb_project=args.wandb_project,
         run_name=args.run_name,
