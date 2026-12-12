@@ -1,7 +1,7 @@
 [project]
 name = "minigpt"
 version = "0.1.0"
-description = "A small GPT from scratch and a controlled study of hyper-connections (HC) and manifold-constrained hyper-connections (mHC)"
+description = "A small GPT from scratch and controlled studies of architectural techniques (HC/mHC, MoE, looped transformers, H-Net) at 10-50M parameters"
 readme = "README.md"
 authors = [
     { name = "Adam Gassem", email = "adam.gassem@ensta-paris.fr" }
@@ -16,9 +16,6 @@ dependencies = [
     "tqdm>=4.70.2",
     "wandb>=0.32.0",
 ]
-
-[project.scripts]
-minigpt = "minigpt:main"
 
 [build-system]
 requires = ["uv_build>=0.14.0,<0.15.0"]
