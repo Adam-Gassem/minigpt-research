@@ -1,7 +1,10 @@
 """Training entry point.
 
-Example:
+Examples:
     uv run python -m minigpt.train --model bigram
+    uv run python -m minigpt.train --model bigram --wandb --run-name my-first-run
+
+Metrics always go to runs/<run-name>/metrics.csv; --wandb also streams them to wandb.
 """
 
 from __future__ import annotations
@@ -9,10 +12,13 @@ from __future__ import annotations
 import argparse
 import math
 import time
+from datetime import datetime
+from pathlib import Path
 
 import torch
 
 from minigpt.data import get_batch, load_shakespeare
+from minigpt.logging_utils import RunLogger
 from minigpt.model import BigramLM, generate
 
 
@@ -25,9 +31,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--lr", type=float, default=1e-2)
     p.add_argument("--eval-interval", type=int, default=500)
     p.add_argument("--eval-iters", type=int, default=50)
+    p.add_argument("--log-interval", type=int, default=50, help="steps between train-loss logs")
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--device", default="cuda" if torch.cuda.is_available() else "cpu")
-    return p.parse_args()
+    p.add_argument("--run-name", default=None, help="default: <model>-s<seed>-<timestamp>")
+    p.add_argument("--runs-dir", default="runs")
+    p.add_argument("--wandb", action="store_true", help="also log to Weights & Biases")
+    p.add_argument("--wandb-project", default="minigpt")
+    args = p.parse_args()
+    if args.run_name is None:
+        args.run_name = f"{args.model}-s{args.seed}-{datetime.now():%Y%m%d-%H%M%S}"
+    return args
 
 
 @torch.no_grad()
@@ -58,31 +72,73 @@ def main() -> None:
     model = BigramLM(tokenizer.vocab_size).to(args.device)
     n_params = sum(p.numel() for p in model.parameters())
     print(
-        f"model={args.model} params={n_params:,} vocab={tokenizer.vocab_size} "
-        f"uniform-loss=ln(V)={math.log(tokenizer.vocab_size):.3f}"
+        f"run={args.run_name} model={args.model} params={n_params:,} "
+        f"vocab={tokenizer.vocab_size} uniform-loss=ln(V)={math.log(tokenizer.vocab_size):.3f}"
     )
 
+    logger = RunLogger(
+        run_dir=Path(args.runs_dir) / args.run_name,
+        fields=[
+            "tokens",
+            "train_loss",
+            "grad_norm",
+            "lr",
+            "eval_train_loss",
+            "val_loss",
+            "elapsed_s",
+        ],
+        config={**vars(args), "n_params": n_params, "vocab_size": tokenizer.vocab_size},
+        use_wandb=args.wandb,
+        wandb_project=args.wandb_project,
+        run_name=args.run_name,
+    )
     optimizer = torch.optim.AdamW(model.parameters(), lr=args.lr)
+    tokens_per_step = args.batch_size * args.block_size
 
     t0 = time.perf_counter()
     for step in range(args.steps + 1):
         if step % args.eval_interval == 0:
             losses = estimate_loss(model, splits, args, eval_gen)
+            elapsed = time.perf_counter() - t0
+            logger.log(
+                step,
+                tokens=step * tokens_per_step,
+                eval_train_loss=losses["train"],
+                val_loss=losses["val"],
+                elapsed_s=elapsed,
+            )
             print(
                 f"step {step:5d} | train {losses['train']:.4f} | val {losses['val']:.4f} "
-                f"| {time.perf_counter() - t0:.1f}s"
+                f"| {elapsed:.1f}s"
             )
         if step == args.steps:
             break
+
         x, y = get_batch(train_data, args.batch_size, args.block_size, args.device, train_gen)
         _, loss = model(x, y)
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
+        # max_norm=inf: measure the total gradient norm without clipping (clipping comes later).
+        grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=float("inf"))
         optimizer.step()
 
+        # .item() forces a CPU-GPU sync, so only read values back every log_interval steps.
+        if step % args.log_interval == 0:
+            logger.log(
+                step,
+                tokens=(step + 1) * tokens_per_step,
+                train_loss=loss.item(),
+                grad_norm=grad_norm.item(),
+                lr=optimizer.param_groups[0]["lr"],
+                elapsed_s=time.perf_counter() - t0,
+            )
+
     prompt = torch.tensor([tokenizer.encode("\n")], device=args.device)
-    sample = generate(model, prompt, max_new_tokens=300)[0].tolist()
-    print("\n--- sample ---\n" + tokenizer.decode(sample))
+    sample = tokenizer.decode(generate(model, prompt, max_new_tokens=300)[0].tolist())
+    print("\n--- sample ---\n" + sample)
+    logger.summary(final_val_loss=losses["val"], sample=sample)
+    logger.close()
+    print(f"\nlogs: {logger.run_dir}/metrics.csv")
 
 
 if __name__ == "__main__":
