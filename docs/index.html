@@ -1,0 +1,252 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minigpt research</title>
+<meta name="description" content="A GPT built from scratch and a controlled study of hyper-connections, mHC, mixture of experts, looped transformers and H-Net at 10 to 50 million parameters, compared in bits per byte.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Instrument+Sans:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Sofia+Sans+Condensed:wght@700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="nav">
+  <div class="wrap navrow">
+    <a class="brand" href="#top">minigpt research</a>
+    <nav class="scroll links" aria-label="Sections">
+      <a href="#question">Question</a>
+      <a href="#method">Method</a>
+      <a href="#techniques">Techniques</a>
+      <a href="#results">Results</a>
+      <a href="#progress">Progress</a>
+      <a href="#reproduce">Reproduce</a>
+    </nav>
+    <a class="gh" href="https://github.com/Adam-Gassem/minigpt-research">GitHub</a>
+  </div>
+</header>
+
+<main id="top">
+
+<section class="band hero">
+  <div class="wrap">
+    <h1>Which LLM techniques still pay off at 30 million parameters?</h1>
+    <p class="lede">A GPT written from scratch in PyTorch, then a controlled study of five ideas from recent
+      research: modern components, hyper-connections and mHC, mixture of experts, looped transformers and H-Net.
+      Each one is compared fairly against the same baseline, in bits per byte.</p>
+  </div>
+  <div class="wrap">
+    <figure class="stage" id="stage">
+      <div class="stagehead">
+        <div>
+          <p class="stagetitle">The residual stream, layer by layer</p>
+          <p class="stagesub" id="stageSub"></p>
+        </div>
+        <div class="readout">
+          <span class="big" id="gain">1.0×</span>
+          <span class="small" id="gainSub">Amax gain of the composed mixing matrices</span>
+        </div>
+      </div>
+      <svg id="lanes" role="img" aria-label="Signal strength in each residual stream across layers"></svg>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Residual type">
+          <button type="button" id="v-res" data-v="res">Residual</button>
+          <button type="button" id="v-hc" data-v="hc" aria-pressed="true">HC</button>
+          <button type="button" id="v-mhc" data-v="mhc">mHC</button>
+        </div>
+        <label class="range" for="depth">Depth <output id="depthOut">24</output>
+          <input type="range" id="depth" min="2" max="64" value="24">
+        </label>
+        <button type="button" class="ghost" id="resample">New random draw</button>
+      </div>
+      <figcaption>Simulation with random mixing matrices near the identity, not trained weights. Line width is the
+        size of the signal in each of the 4 streams. HC multiplies unconstrained matrices, so the signal drifts;
+        mHC projects each one onto the doubly stochastic matrices, so the product stays bounded at any depth.</figcaption>
+    </figure>
+  </div>
+  <div class="wrap facts" id="facts"></div>
+</section>
+
+<section class="band" id="question">
+  <div class="wrap two">
+    <h2>Small models are where ideas get tested cheaply, and where they often stop working</h2>
+    <div class="prose">
+      <p>Papers usually report new architecture ideas at billions of parameters. Most people who want to
+        understand them can only afford tens of millions. This project asks whether each idea still changes
+        anything at that scale, and measures more than loss: stability, compute and memory too.</p>
+      <p>A null result counts. A 124M-parameter reproduction of mHC on WikiText-2 found the plain baseline ahead on
+        perplexity, so a careful "no difference at this scale", with the stability measurements behind it, is a
+        real finding.</p>
+      <p>Every line of model code, every test and every run is in the repository, and the plots on this page are
+        regenerated from the training logs with one command.</p>
+    </div>
+  </div>
+</section>
+
+<section class="band dark" id="method">
+  <div class="wrap">
+    <h2>One metric, and a stated matching rule for every comparison</h2>
+    <div class="two">
+      <div class="prose">
+        <p>Loss per token depends on the tokenizer, so it cannot compare a byte-level model with a BPE model.
+          Bits per byte divides the tokenizer out: the total loss over the validation text, in bits, divided by the
+          number of bytes in that text.</p>
+        <p>Every technique also changes something different (parameters, compute or the unit of prediction), so
+          each comparison states what is held equal.</p>
+      </div>
+      <div class="formula" aria-label="bits per byte equals mean loss in nats times tokens, divided by bytes times natural log of 2">
+        <span>bpb</span><span class="eq">=</span>
+        <span class="frac"><span>loss<sub>nats</sub> × tokens</span><span>bytes × ln 2</span></span>
+      </div>
+    </div>
+    <div class="scroll">
+      <table class="stack rules">
+        <thead><tr><th>Technique</th><th>Compared against</th><th>Held equal</th><th>Also measured</th></tr></thead>
+        <tbody id="rules"></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section class="band" id="techniques">
+  <div class="wrap">
+    <h2>Five techniques, each shown working</h2>
+    <p class="lede narrow">Each diagram runs the real mechanism on a toy input. The numbers in them are
+      illustrations; measured results are in the next section.</p>
+  </div>
+
+  <article class="wrap tech">
+    <div class="prose">
+      <h3>Modern components: RoPE, RMSNorm, SwiGLU</h3>
+      <p>The starting point is a GPT-2 style block. Three changes that most current models use are added one at a
+        time, at the same token budget, so each one's effect can be read separately. The result is the modern
+        baseline that every later technique is compared with.</p>
+    </div>
+    <ol class="steps" id="compSteps"></ol>
+  </article>
+
+  <article class="wrap tech">
+    <div class="prose">
+      <h3>Hyper-connections and mHC</h3>
+      <p>Hyper-connections widen the residual stream into n = 4 copies and learn how the copies mix between
+        layers. Nothing bounds that mixing, so across many layers the signal can grow or shrink.</p>
+      <p>mHC keeps the idea but projects each mixing matrix onto the doubly stochastic matrices (every row and
+        column sums to 1) with Sinkhorn-Knopp: exponentiate, then alternately normalise columns and rows. Products of
+        such matrices stay doubly stochastic, so the stream stays bounded however deep the model is.</p>
+    </div>
+    <div class="demo">
+      <div class="matrix" id="skGrid" aria-label="Mixing matrix after Sinkhorn iterations"></div>
+      <div class="controls">
+        <label class="range" for="skIter">Sinkhorn iterations <output id="skOut">0</output>
+          <input type="range" id="skIter" min="0" max="20" value="0">
+        </label>
+        <button type="button" class="ghost" id="skNew">New matrix</button>
+      </div>
+      <p class="note" id="skNote"></p>
+    </div>
+  </article>
+
+  <article class="wrap tech">
+    <div class="prose">
+      <h3>Mixture of experts</h3>
+      <p>The MLP is replaced by several expert MLPs and a router that sends each token to its top 2. Total
+        parameters grow, but compute per token does not. Without a load-balancing loss the router tends to collapse
+        onto a few experts, and the extra parameters go unused.</p>
+      <p>So MoE is compared twice: against a dense model with the same active parameters, and one with the same
+        total parameters.</p>
+    </div>
+    <div class="demo">
+      <svg id="moe" role="img" aria-label="Tokens routed to experts"></svg>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Load balancing">
+          <button type="button" id="lb-on" aria-pressed="true">With balancing loss</button>
+          <button type="button" id="lb-off">Without</button>
+        </div>
+        <button type="button" class="ghost" id="moeNew">New tokens</button>
+      </div>
+      <p class="note" id="moeNote"></p>
+    </div>
+  </article>
+
+  <article class="wrap tech">
+    <div class="prose">
+      <h3>Looped transformer</h3>
+      <p>One group of blocks is applied k times with the same weights. Parameters stay fixed while compute and
+        effective depth grow with k. Comparing it with an unlooped model of the same size, and with a deeper model
+        of the same compute, separates the effect of extra compute from the effect of extra parameters.</p>
+    </div>
+    <div class="demo">
+      <div id="loop"></div>
+      <div class="controls">
+        <label class="range" for="loopK">Loops k <output id="loopOut">3</output>
+          <input type="range" id="loopK" min="1" max="4" value="3">
+        </label>
+      </div>
+      <p class="note" id="loopNote"></p>
+    </div>
+  </article>
+
+  <article class="wrap tech">
+    <div class="prose">
+      <h3>H-Net: learned chunking instead of a tokenizer</h3>
+      <p>H-Net reads raw bytes and learns where to cut them into chunks, end to end, inside the model. The main
+        network then works on chunks instead of BPE tokens. It is the only technique that changes the unit of
+        prediction, which is why everything here is reported in bits per byte. It is the last and most ambitious
+        item, kept as a stretch goal.</p>
+    </div>
+    <div class="demo">
+      <div class="bytes" id="bytes"></div>
+      <div class="controls">
+        <div class="seg" role="group" aria-label="Segmentation">
+          <button type="button" id="seg-bpe" aria-pressed="true">GPT-2 BPE tokens</button>
+          <button type="button" id="seg-hnet">Learned chunks</button>
+        </div>
+      </div>
+      <p class="note" id="bytesNote"></p>
+    </div>
+  </article>
+</section>
+
+<section class="band tint" id="results">
+  <div class="wrap">
+    <h2 id="resultsTitle">Results</h2>
+    <p class="lede narrow" id="resultsLede">Loading the training logs…</p>
+    <div class="scroll tabs" role="tablist" aria-label="Studies" id="tabs"></div>
+    <div id="studyBody"></div>
+  </div>
+</section>
+
+<section class="band" id="progress">
+  <div class="wrap">
+    <h2 id="progressTitle">Progress</h2>
+    <ol class="phases" id="phases"></ol>
+    <div id="phaseDetail"></div>
+  </div>
+</section>
+
+<section class="band dark" id="reproduce">
+  <div class="wrap">
+    <h2>Reproduce any result with one command</h2>
+    <div class="cmds" id="cmds"></div>
+  </div>
+</section>
+
+</main>
+
+<footer class="band foot">
+  <div class="wrap two">
+    <div>
+      <p class="brand">minigpt research</p>
+      <p>By Adam Gassem. Code on <a href="https://github.com/Adam-Gassem/minigpt-research">GitHub</a>.</p>
+    </div>
+    <div>
+      <p class="fh">Papers this project builds on</p>
+      <ul class="refs" id="refs"></ul>
+    </div>
+  </div>
+</footer>
+
+<script src="main.js"></script>
+</body>
+</html>
