@@ -67,12 +67,15 @@
   <h2 id="task">The task: predict the next character</h2>
   <p>A language model assigns a probability to a sequence of symbols. The chain rule of probability turns that
     into a sequence of next-symbol predictions, with no approximation:</p>
-  <div class="eq">$$p(x_1, \dots, x_T) = \prod_{t=1}^{T} p(x_t \mid x_1, \dots, x_{t-1})$$</div>
+  <div class="eq">$$p(x_1, \dots, x_N) = \prod_{t=1}^{N} p(x_t \mid x_1, \dots, x_{t-1})$$</div>
   <p>So training a language model means learning to predict the next symbol given everything before it. We fit a
-    model <span class="m">$p_\theta$</span> by minimising the <em>cross-entropy</em>, the average negative
-    log-probability it gives to the symbol that actually came next:</p>
-  <div class="eq">$$\mathcal{L}(\theta) = -\frac{1}{N} \sum_{t} \log p_\theta(x_t \mid x_{&lt;t})$$</div>
-  <p>Minimising this is the same as maximum likelihood. With a natural log it is measured in nats per symbol;
+    model <span class="m">$p_\theta$</span> by minimising the <em>cross-entropy</em>: the negative
+    log-probability it gives to the symbol that actually came next, averaged over all
+    <span class="m">$N$</span> positions of the text:</p>
+  <div class="eq">$$\mathcal{L}(\theta) = -\frac{1}{N} \sum_{t=1}^{N} \log p_\theta(x_t \mid x_{&lt;t})$$</div>
+  <p>Without the <span class="m">$\tfrac{1}{N}$</span>, the sum is the negative log-likelihood of the whole text;
+    dividing by <span class="m">$N$</span> makes it a per-symbol cost that can be compared across texts of
+    different lengths. Minimising this is the same as maximum likelihood. With a natural log it is measured in nats per symbol;
     dividing by <span class="m">$\ln 2$</span> gives bits. A model that knows nothing spreads its probability evenly
     over the <span class="m">$V$</span> possible symbols and pays <span class="m">$\ln V$</span> on every prediction.
     Every useful model has to beat that number.</p>
@@ -130,6 +133,17 @@
   <p>We stack 64 windows of 256 characters into a batch of shape <span class="m">$(B, T) = (64, 256)$</span>: 16,384
     predictions per step. The start offsets are drawn at random and gathered in one indexing operation, with no
     Python loop over the batch.</p>
+  <p>The loss of one step averages over both axes, the windows <span class="m">$b$</span> and the positions
+    <span class="m">$t$</span> inside each window:</p>
+  <div class="eq">$$\hat{\mathcal{L}}(\theta) = -\frac{1}{BT} \sum_{b=1}^{B} \sum_{t=1}^{T} \log p_\theta\big(y^{(b)}_t \mid x^{(b)}_{\le t}\big)$$</div>
+  <p>Here <span class="m">$x^{(b)}$</span> is window <span class="m">$b$</span> and
+    <span class="m">$y^{(b)}_t = x^{(b)}_{t+1}$</span> is its target at position <span class="m">$t$</span>. The
+    model only ever sees the history inside the window, so later models are limited to a context of
+    <span class="m">$T$</span> characters. Because the windows are drawn at random, this batch loss is an unbiased
+    estimate of the full-text loss above, and its gradient is a noisy estimate of the full gradient. That is
+    stochastic gradient descent. In code, the logits of shape <span class="m">$(B, T, V)$</span> are flattened to
+    <span class="m">$(BT, V)$</span>, and <code>F.cross_entropy</code> takes the mean over the
+    <span class="m">$BT$</span> rows.</p>
 
   <h2 id="model">The bigram model</h2>
   <p>The bigram model makes the strongest possible simplification of the chain rule: it assumes the next character
