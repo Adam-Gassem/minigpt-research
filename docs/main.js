@@ -228,6 +228,8 @@
       if (!b) return;
       current = +b.dataset.i;
       drawArch();
+      drawHeat();
+      drawRowBars(null);
     });
     drawArch();
 
@@ -290,48 +292,83 @@
     // ---------- figure 7: learned table ----------
     const heat = $("heat");
     let heatHover = null;
-    function drawHeat() {
+    function heatGeom() {
       const size = heat.clientWidth;
+      const pad = 18; // room for the character labels
+      return { size, pad, cell: (size - pad) / V };
+    }
+    function drawHeat() {
+      const { size, pad, cell } = heatGeom();
       if (!size) return;
       const dpr = devicePixelRatio || 1;
       heat.width = Math.round(size * dpr);
       heat.height = Math.round(size * dpr);
       const ctx = heat.getContext("2d");
       ctx.scale(dpr, dpr);
-      const cell = size / V;
-      const accent = resolved("--accent").match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
+      const accentCss = resolved("--accent");
+      const accent = accentCss.match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
+      const ink = resolved("--ink"), panel = resolved("--panel");
+      const mono = getComputedStyle(document.documentElement).getPropertyValue("--mono");
       ctx.fillStyle = resolved("--bg");
-      ctx.fillRect(0, 0, size, size);
+      ctx.fillRect(pad, pad, size - pad, size - pad);
       for (let i = 0; i < V; i++)
         for (let j = 0; j < V; j++) {
           const a = Math.sqrt(P[i][j]);
           if (a < 0.02) continue;
           ctx.fillStyle = `rgba(${accent.join(",")},${Math.min(1, a * 1.15)})`;
-          ctx.fillRect(j * cell, i * cell, Math.ceil(cell), Math.ceil(cell));
+          ctx.fillRect(pad + j * cell, pad + i * cell, Math.ceil(cell), Math.ceil(cell));
         }
-      const ink = resolved("--ink");
       ctx.strokeStyle = ink;
       ctx.globalAlpha = 0.18;
       ctx.lineWidth = 1;
       for (const b of [13, 39]) {
         ctx.beginPath();
-        ctx.moveTo(b * cell, 0);
-        ctx.lineTo(b * cell, size);
-        ctx.moveTo(0, b * cell);
-        ctx.lineTo(size, b * cell);
+        ctx.moveTo(pad + b * cell, pad);
+        ctx.lineTo(pad + b * cell, size);
+        ctx.moveTo(pad, pad + b * cell);
+        ctx.lineTo(size, pad + b * cell);
         ctx.stroke();
       }
       ctx.globalAlpha = 1;
       const sel = heatHover ?? [current, -1];
       ctx.strokeStyle = ink;
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(0.75, sel[0] * cell, size - 1.5, cell);
-      if (sel[1] >= 0) ctx.strokeRect(sel[1] * cell, 0.75, cell, size - 1.5);
+      ctx.strokeRect(pad + 0.75, pad + sel[0] * cell, size - pad - 1.5, cell);
+      if (sel[1] >= 0) ctx.strokeRect(pad + sel[1] * cell, pad + 0.75, cell, size - pad - 1.5);
+      // character labels: every row and column when the cells are big enough, else only the selected ones
+      const all = cell >= 7;
+      const fs = Math.min(10, Math.max(7, cell * 1.05));
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      for (let k = 0; k < V; k++) {
+        const isRow = k === sel[0], isCol = k === sel[1];
+        const label = show(D.vocab[k]);
+        for (const [on, x, y] of [
+          [isCol, pad + (k + 0.5) * cell, pad / 2],
+          [isRow, pad / 2, pad + (k + 0.5) * cell],
+        ]) {
+          if (!all && !on) continue;
+          ctx.font = on ? `700 ${Math.max(11, fs + 1)}px ${mono}` : `${fs}px ${mono}`;
+          ctx.fillStyle = on ? accentCss : ink;
+          ctx.globalAlpha = on ? 1 : 0.55;
+          if (on) {
+            ctx.save();
+            ctx.globalAlpha = 1;
+            ctx.fillStyle = panel;
+            ctx.fillRect(x - 8, y - 8, 16, 16);
+            ctx.restore();
+            ctx.fillStyle = accentCss;
+          }
+          ctx.fillText(label, x, y + 0.5);
+        }
+      }
+      ctx.globalAlpha = 1;
     }
     function heatCell(e) {
       const r = heat.getBoundingClientRect();
-      const j = Math.floor(((e.clientX - r.left) / r.width) * V);
-      const i = Math.floor(((e.clientY - r.top) / r.height) * V);
+      const { pad, cell } = heatGeom();
+      const j = Math.floor((e.clientX - r.left - pad) / cell);
+      const i = Math.floor((e.clientY - r.top - pad) / cell);
       return i >= 0 && i < V && j >= 0 && j < V ? [i, j] : null;
     }
     function readHeat(cellIJ) {
@@ -345,11 +382,13 @@
     heat.addEventListener("pointermove", (e) => {
       heatHover = heatCell(e);
       readHeat(heatHover);
+      drawRowBars(heatHover);
       drawHeat();
     });
     heat.addEventListener("pointerleave", () => {
       heatHover = null;
       readHeat(null);
+      drawRowBars(null);
       drawHeat();
     });
     heat.addEventListener("click", (e) => {
@@ -358,12 +397,27 @@
       current = ij[0];
       drawArch();
       readHeat(ij);
+      drawRowBars(ij);
       drawHeat();
     });
     const qi = idx.q, ui = idx.u, dot = idx["."], nl = idx["\n"];
     $("heatFacts").textContent =
       `Two rows stand out: after “q” the model puts ${(P[qi][ui] * 100).toFixed(1)}% on “u”, and after a full stop it puts ` +
       `${(P[dot][nl] * 100).toFixed(0)}% on a newline. Both are learned from data, not written into the code.`;
+    // bar chart of the row being hovered (or the selected row), plus the hovered column if it is not in the top 5
+    function drawRowBars(cellIJ) {
+      const [i, col] = cellIJ ?? [current, -1];
+      const top = P[i].map((p, j) => [p, j]).sort((x, y) => y[0] - x[0]).slice(0, 5);
+      if (col >= 0 && !top.some(([, j]) => j === col)) top.push([P[i][col], col]);
+      $("heatBars").innerHTML =
+        `<p class="rbh">After <span class="mono">${esc(show(D.vocab[i]))}</span>, the most likely next characters</p>` +
+        top
+          .map(
+            ([p, j]) => `<div class="pr${j === col ? " on" : ""}"><span class="c">${esc(show(D.vocab[j]))}</span><span class="t"><span class="f" style="width:${(p * 100).toFixed(1)}%"></span></span><span class="p">${(p * 100).toFixed(p < 0.01 ? 2 : 1)}%</span></div>`
+          )
+          .join("");
+    }
+    drawRowBars(null);
     const heatObserver = new ResizeObserver(drawHeat);
     heatObserver.observe(heat);
 

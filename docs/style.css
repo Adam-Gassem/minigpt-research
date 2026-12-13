@@ -145,6 +145,10 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .readout { font: 600 20px/1.35 var(--display); margin: 0 0 12px; min-height: 2.7em; }
 .readout .mono { font-family: var(--mono); font-weight: 500; }
 .hint { font-size: 14px; color: var(--mute); line-height: 1.5; }
+.heatbars { display: grid; gap: 6px; margin-top: 20px; }
+.heatbars .pr.on .c, .heatbars .pr.on .p { color: var(--accent); font-weight: 700; }
+.rbh { font: 600 14px var(--sans); margin: 0 0 2px; }
+.rbh .mono { font-family: var(--mono); color: var(--accent); }
 
 /* sampler */
 .sample { font: 15px/1.55 var(--mono); background: var(--panel); border-radius: 10px; padding: 18px 20px; white-space: pre-wrap; min-height: 13em; margin: 0; }
