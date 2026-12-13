@@ -155,6 +155,11 @@ def main() -> None:
     prompt = torch.tensor([tokenizer.encode("\n")], device=args.device)
     sample = tokenizer.decode(generate(model, prompt, max_new_tokens=300)[0].tolist())
     print("\n--- sample ---\n" + sample)
+    # The checkpoint stores the vocabulary too, so it can be decoded without the dataset.
+    torch.save(
+        {"model": model.state_dict(), "itos": tokenizer.itos, "config": vars(args)},
+        logger.run_dir / "model.pt",
+    )
     logger.summary(
         final_val_loss=losses["val"], final_val_bpb=losses["val"] * bpb_factor, sample=sample
     )
