@@ -2,7 +2,7 @@
 
 Usage:
     uv run python -m minigpt.export_site                 # every run in runs/
-    uv run python -m minigpt.export_site --only shakespeare-bigram-s0 bigram-first
+    uv run python -m minigpt.export_site --only shakespeare-bigram-s0
 
 The website reads only this JSON file, so the published results are exactly the runs
 exported here (runs/ itself stays out of git).
@@ -15,6 +15,8 @@ import csv
 import json
 from datetime import date
 from pathlib import Path
+
+from minigpt.analysis import shakespeare_report
 
 # Config keys worth showing on the site; everything else (paths, device) stays private.
 PUBLIC_CONFIG = [
@@ -77,6 +79,9 @@ def main() -> None:
     p.add_argument("--runs-dir", default="runs")
     p.add_argument("--out", default="docs/data/runs.json")
     p.add_argument("--only", nargs="*", help="run names to export (default: all)")
+    p.add_argument(
+        "--bigram-run", default="shakespeare-bigram-s0", help="run whose learned table is shown"
+    )
     args = p.parse_args()
 
     run_dirs = sorted(d for d in Path(args.runs_dir).iterdir() if d.is_dir())
@@ -88,6 +93,15 @@ def main() -> None:
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps({"exported": date.today().isoformat(), "runs": runs}, indent=1))
     print(f"exported {len(runs)} run(s) to {out}: {', '.join(r['name'] for r in runs)}")
+
+    report = shakespeare_report(Path(args.runs_dir) / args.bigram_run / "model.pt")
+    report_path = out.parent / "shakespeare.json"
+    report_path.write_text(json.dumps(report, separators=(",", ":")))
+    learned = report["learned"]
+    print(
+        f"wrote {report_path}: baselines {report['baselines']}"
+        + (f", learned val {learned['val_loss']:.4f}" if learned else ", no checkpoint found")
+    )
 
 
 if __name__ == "__main__":
