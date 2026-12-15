@@ -1,8 +1,9 @@
-"""Export training logs to docs/data/runs.json for the project website.
+"""Export training logs and model analyses to docs/data/ for the project website.
 
 Usage:
     uv run python -m minigpt.export_site                 # every run in runs/
-    uv run python -m minigpt.export_site --only shakespeare-bigram-s0
+    uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0 \
+        shakespeare-gpt-2k-s0
 
 The website reads only this JSON file, so the published results are exactly the runs
 exported here (runs/ itself stays out of git).
@@ -17,6 +18,7 @@ from datetime import date
 from pathlib import Path
 
 from minigpt.analysis import shakespeare_report
+from minigpt.gpt_analysis import gpt_report, overfit_report
 
 # Config keys worth showing on the site; everything else (paths, device) stays private.
 PUBLIC_CONFIG = [
@@ -30,6 +32,15 @@ PUBLIC_CONFIG = [
     "batch_size",
     "block_size",
     "lr",
+    "lr_schedule",
+    "warmup_steps",
+    "weight_decay",
+    "beta2",
+    "grad_clip",
+    "n_layer",
+    "n_head",
+    "n_embd",
+    "dropout",
     "seed",
     "n_train_tokens",
     "git_commit",
@@ -82,6 +93,10 @@ def main() -> None:
     p.add_argument(
         "--bigram-run", default="shakespeare-bigram-s0", help="run whose learned table is shown"
     )
+    p.add_argument("--gpt-run", default="shakespeare-gpt-2k-s0", help="GPT analysed in Part 2")
+    p.add_argument(
+        "--overfit-run", default="shakespeare-gpt-s0", help="longer GPT run that overfits"
+    )
     args = p.parse_args()
 
     run_dirs = sorted(d for d in Path(args.runs_dir).iterdir() if d.is_dir())
@@ -102,6 +117,17 @@ def main() -> None:
         f"wrote {report_path}: baselines {report['baselines']}"
         + (f", learned val {learned['val_loss']:.4f}" if learned else ", no checkpoint found")
     )
+
+    gpt_ckpt = Path(args.runs_dir) / args.gpt_run / "model.pt"
+    if gpt_ckpt.exists():
+        gpt = gpt_report(gpt_ckpt)
+        gpt["run"] = args.gpt_run
+        overfit_ckpt = Path(args.runs_dir) / args.overfit_run / "model.pt"
+        if overfit_ckpt.exists():
+            gpt["overfit"] = {"run": args.overfit_run, **overfit_report(overfit_ckpt)}
+        gpt_path = out.parent / "gpt.json"
+        gpt_path.write_text(json.dumps(gpt, separators=(",", ":")))
+        print(f"wrote {gpt_path}: full-split loss {gpt['loss']}")
 
 
 if __name__ == "__main__":
