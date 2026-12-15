@@ -1,0 +1,452 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Attention and the transformer, from first principles</title>
+<meta name="description" content="Part two of building a GPT from scratch: queries, keys and values, why attention is softmax(QKᵀ/√d)V, the causal mask, multiple heads, positions, residual connections and LayerNorm, with every figure computed from a trained 10.8M-parameter model.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="gpt.html" aria-current="page">Transformer</a>
+      <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#overview">The model at a glance</a></li>
+    <li><a href="#context">Mixing in the past</a></li>
+    <li><a href="#qkv">Queries, keys, values</a></li>
+    <li><a href="#scale">Why divide by √d</a></li>
+    <li><a href="#mask">The causal mask</a></li>
+    <li><a href="#heads">Multiple heads</a></li>
+    <li><a href="#positions">Positions</a></li>
+    <li><a href="#block">The block</a></li>
+    <li><a href="#init">Initialisation</a></li>
+    <li><a href="#training">Training</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 2</p>
+    <h1>Attention and the transformer, from first principles</h1>
+    <p class="sub">The bigram model sees one character. Here we give the model the whole past through attention, build
+      it into a GPT, and look inside the trained network to see what each piece does.</p>
+    <p class="byline">Adam Gassem · December 30, 2026 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <figure class="wide lead" id="fig-ladder">
+    <div class="ladder" id="ladder"></div>
+    <figcaption><b>Figure 1.</b> Loss on the full validation split of Tiny Shakespeare, in nats per character (bits
+      per byte in brackets). Lower is better. The transformer uses up to 256 characters of context; the bigram uses
+      one.</figcaption>
+  </figure>
+
+  <section class="summary">
+    <p>In <a href="index.html">Part 1</a> a bigram model reached <span data-k="bigramVal">2.48</span> nats per
+      character, the best any model can do from the previous character alone. A GPT with
+      <span data-k="gptParamsM">10.8M</span> parameters, 6 layers of attention and the same data reaches
+      <span data-k="gptVal">1.46</span> in <span data-k="gptTime">53</span> seconds of training. This part derives
+      each component from the problem it solves, and every figure below is computed from the trained network.</p>
+  </section>
+
+  <h2 id="overview">The model at a glance</h2>
+  <p>Each character becomes a vector of <span class="m">$C = 384$</span> numbers. These vectors flow up a
+    <em>residual stream</em>, and six identical blocks read from it and add their results back. In every block,
+    <em>attention</em> moves information between positions, and an <em>MLP</em> transforms each position on its own.
+    At the top, the vector at each position is compared with every character's embedding to score the next
+    character.</p>
+
+  <figure class="wide" id="fig-arch">
+    <div class="archwrap">
+      <div class="archsvg"><svg id="archSvg" viewBox="0 0 600 700" role="img" aria-label="Diagram of the GPT architecture"></svg></div>
+      <div class="archinfo" id="archInfo"></div>
+    </div>
+    <figcaption><b>Figure 2.</b> The GPT we train. Shapes are for one batch: <span class="m">$B = 64$</span> windows of
+      <span class="m">$T = 256$</span> characters, width <span class="m">$C = 384$</span>. Select a component to see
+      what it computes and how many parameters it holds. The output layer reuses the token embedding matrix.</figcaption>
+  </figure>
+
+  <h2 id="context">Mixing in the past</h2>
+  <p>To predict <span class="m">$x_{t+1}$</span>, position <span class="m">$t$</span> needs information from earlier
+    positions. The simplest way to get it is to average: replace each vector by the mean of itself and everything
+    before it. With the vectors stacked as the rows of <span class="m">$X \in \mathbb{R}^{T \times C}$</span>, that is a
+    matrix product with a lower-triangular weight matrix whose rows sum to one:</p>
+  <div class="eq">$$Y = A X, \qquad A_{ts} = \begin{cases} 1/(t+1) & s \le t \\ 0 & s > t \end{cases}$$</div>
+  <p>The same matrix comes out of a softmax. Start from a matrix of zeros, set every entry above the diagonal to
+    <span class="m">$-\infty$</span>, and take the softmax of each row: <span class="m">$e^{0} = 1$</span> for the
+    allowed entries and <span class="m">$e^{-\infty} = 0$</span> for the future, so each row becomes a uniform average
+    over the past.</p>
+
+  <figure id="fig-avg">
+    <div class="avg" id="avg"></div>
+    <figcaption><b>Figure 3.</b> Three views of the same averaging, for six positions. Left: scores, with the future
+      set to <span class="m">$-\infty$</span>. Middle: the softmax of each row. Right: what it does to a sequence, each
+      output being a weighted sum of the inputs at or before its position.</figcaption>
+  </figure>
+
+  <p>A uniform average treats every past character as equally relevant, which is wrong: after
+    <span class="m">"q"</span> the previous character matters most, and inside a word the start of the word matters more
+    than a character three lines up. Attention keeps the softmax form but lets the scores depend on the data.</p>
+
+  <h2 id="qkv">Queries, keys and values</h2>
+  <p>Each position produces three vectors from its own input <span class="m">$x_t$</span>, through three learned
+    matrices <span class="m">$W_Q, W_K, W_V \in \mathbb{R}^{C \times d}$</span>:</p>
+  <div class="eq">$$q_t = x_t W_Q, \qquad k_t = x_t W_K, \qquad v_t = x_t W_V$$</div>
+  <p>The <em>query</em> says what position <span class="m">$t$</span> is looking for. The <em>key</em> says what a
+    position offers to be found by. The <em>value</em> is what it hands over when it is found. Position
+    <span class="m">$t$</span> scores every earlier position <span class="m">$s$</span> by a dot product, turns the
+    scores into weights with a softmax, and takes the weighted sum of values:</p>
+  <div class="eq">$$a_{ts} = \frac{\exp(q_t \cdot k_s / \sqrt{d})}{\sum_{s' \le t} \exp(q_t \cdot k_{s'} / \sqrt{d})},
+    \qquad y_t = \sum_{s \le t} a_{ts}\, v_s$$</div>
+
+  <h3>Why a dot product</h3>
+  <p>The dot product <span class="m">$q_t \cdot k_s = \lVert q_t \rVert \lVert k_s \rVert \cos\theta$</span> is large
+    when the two vectors point the same way, so it works as a learned similarity. Written out,
+    <span class="m">$q_t \cdot k_s = x_t W_Q W_K^\top x_s^\top$</span>: a bilinear form in the two inputs, whose matrix
+    <span class="m">$W_Q W_K^\top$</span> the model learns. It is also cheap. One matrix product scores every pair at
+    once:</p>
+  <div class="eq">$$S = Q K^\top \in \mathbb{R}^{T \times T}, \qquad S_{ts} = q_t \cdot k_s$$</div>
+  <p>Row <span class="m">$t$</span> of <span class="m">$Q$</span> times column <span class="m">$s$</span> of
+    <span class="m">$K^\top$</span> is exactly <span class="m">$q_t \cdot k_s$</span>. The transpose is there because
+    the keys are stored as rows, like the queries, and the product needs them as columns. The whole layer is then
+    three matrix products, which is what GPUs do best:</p>
+  <div class="eq">$$\operatorname{Attention}(Q, K, V) = \operatorname{softmax}\!\left(\frac{Q K^\top}{\sqrt{d}} + M\right) V$$</div>
+  <p>where <span class="m">$M$</span> is the mask: <span class="m">$0$</span> on and below the diagonal,
+    <span class="m">$-\infty$</span> above it. The cost is <span class="m">$O(T^2 d)$</span>, quadratic in the context
+    length.</p>
+
+  <h3>Why three different projections</h3>
+  <p>With a single projection for both, <span class="m">$q_t = k_t$</span>, the score matrix would be symmetric:
+    <span class="m">$t$</span> would look for <span class="m">$s$</span> exactly as much as <span class="m">$s$</span>
+    looks for <span class="m">$t$</span>, and each position would tend to match itself most strongly. Relations in text
+    are not symmetric: “the character just before me” is a different relation from “the character just after me”,
+    and the head in Figure 4 needs exactly that asymmetry. Separate queries and keys allow it. Separate values decouple <em>whether</em> a position is relevant from <em>what</em> it contributes.</p>
+
+  <figure class="wide" id="fig-step">
+    <div class="stepwrap">
+      <div class="ctl stagebar" id="stages" role="group" aria-label="Stage of the computation"></div>
+      <div class="stepgrid">
+        <div class="qkpanel">
+          <p class="plab">Queries <span class="m">$Q$</span> <small>(<span data-k="stepT">11</span> × <span data-k="headDim">64</span>)</small></p>
+          <canvas id="qCanvas" aria-label="Query vectors"></canvas>
+          <p class="plab">Keys <span class="m">$K$</span></p>
+          <canvas id="kCanvas" aria-label="Key vectors"></canvas>
+          <p class="hint">Each row is one position's 64 numbers. Blue is positive, orange negative.</p>
+        </div>
+        <div class="matpanel"><div class="mat" id="mat"></div></div>
+        <div class="rowpanel">
+          <p class="readout" id="stepRead"></p>
+          <div class="probs" id="stepBars"></div>
+          <p class="hint" id="stepNote"></p>
+        </div>
+      </div>
+    </div>
+    <figcaption><b>Figure 4.</b> One real attention head (<span data-k="stepName">layer 1, head 5</span>) of the trained
+      model, computing attention for the input “Good morrow”. Step through the stages, and select a row to follow one
+      query. The queries and keys are the model's own; every other number is computed from them in your browser. This
+      head has learned to look one character back: it is how a position learns what came just before it.</figcaption>
+  </figure>
+
+  <h2 id="scale">Why divide by √d</h2>
+  <p>Suppose the entries of <span class="m">$q$</span> and <span class="m">$k$</span> are independent with mean 0 and
+    variance 1, roughly the situation at initialisation. Then <span class="m">$q \cdot k = \sum_{i=1}^{d} q_i k_i$</span>
+    is a sum of <span class="m">$d$</span> terms of variance 1, so its variance is <span class="m">$d$</span> and its
+    standard deviation <span class="m">$\sqrt{d}$</span>. With <span class="m">$d = 64$</span>, raw scores are typically
+    ±8. A softmax over scores that far apart puts almost all its weight on the largest one.</p>
+  <p>That is a problem for learning, not only for averaging. The gradient of the softmax is
+    <span class="m">$\partial p_i / \partial z_j = p_i(\delta_{ij} - p_j)$</span>, which is close to zero when one
+    <span class="m">$p_i$</span> is close to 1 and the rest are close to 0. A saturated softmax passes almost no gradient
+    to the queries and keys, so they stop learning. Dividing by <span class="m">$\sqrt{d}$</span> brings the scores
+    back to variance 1 whatever the head size.</p>
+
+  <figure id="fig-scale">
+    <div class="scalewrap">
+      <div class="ctl">
+        <label class="range">Head size <span class="m">$d$</span>
+          <input type="range" id="dSlider" min="2" max="10" step="1" value="6" aria-label="Head size, as a power of two">
+          <output id="dOut">64</output></label>
+        <button type="button" id="scaleToggle" aria-pressed="true">Divide by √d</button>
+        <button type="button" id="reroll">New random vectors</button>
+      </div>
+      <div class="scalebars" id="scaleBars"></div>
+      <p class="hint" id="scaleRead"></p>
+    </div>
+    <figcaption><b>Figure 5.</b> A simulation, not the trained model: one random query and 16 random keys with
+      independent unit-variance entries, and the softmax weights they produce. Without the division, the weights
+      collapse onto one key as <span class="m">$d$</span> grows. In the trained model the raw scores
+      <span class="m">$q \cdot k$</span> have a standard deviation of <span data-k="rawStd">13 to 39</span> depending on
+      the layer, so the division matters there too.</figcaption>
+  </figure>
+
+  <h2 id="mask">The causal mask</h2>
+  <p>Training predicts all <span class="m">$T$</span> positions of a window in one forward pass: position
+    <span class="m">$t$</span> must predict <span class="m">$x_{t+1}$</span>. But <span class="m">$x_{t+1}$</span> is also
+    the input at position <span class="m">$t+1$</span>. Without a mask, position <span class="m">$t$</span> could attend
+    to <span class="m">$t+1$</span> and copy the answer, the training loss would fall towards zero, and the model would
+    be useless for generation, where the future does not exist yet.</p>
+  <p>Adding <span class="m">$-\infty$</span> above the diagonal before the softmax gives every future position a
+    weight of exactly zero. Then the output at position <span class="m">$t$</span> depends only on
+    <span class="m">$x_1, \dots, x_t$</span>, and one pass over a window computes the same thing as
+    <span class="m">$T$</span> separate passes over its growing prefixes. The repository tests this directly: changing
+    the character at one position leaves every earlier output unchanged, and the gradient of an output with respect
+    to any later input is zero.</p>
+
+  <h2 id="heads">Multiple heads</h2>
+  <p>A single softmax row is one weighting of the past, but a position may need several things at once: the previous
+    character, the start of the current word, the speaker's name. Multi-head attention runs
+    <span class="m">$H$</span> attentions in parallel, each in its own subspace of size
+    <span class="m">$d = C / H$</span>, and concatenates the results:</p>
+  <div class="eq">$$\operatorname{MultiHead}(X) = \big[\, \operatorname{head}_1 ; \dots ; \operatorname{head}_H \,\big]\, W_O,
+    \qquad \operatorname{head}_i = \operatorname{Attention}(X W_Q^{(i)}, X W_K^{(i)}, X W_V^{(i)})$$</div>
+  <p>We use <span class="m">$H = 6$</span> heads of size <span class="m">$d = 64$</span>. Splitting the width costs
+    nothing: the projections are the same <span class="m">$C \times C$</span> matrices, reshaped so that each head sees
+    its own 64 columns. With the output projection <span class="m">$W_O$</span>, attention has
+    <span class="m">$4C^2 + 4C$</span> = <span data-k="attnParams">591,360</span> parameters per layer.</p>
+
+  <figure class="wide" id="fig-heads">
+    <div class="headswrap">
+      <div>
+        <div class="headgrid" id="headGrid"></div>
+        <p class="hint">Rows: layers 1 to 6. Columns: heads 1 to 6. Each thumbnail is the attention matrix on the
+          passage; select one.</p>
+      </div>
+      <div class="headview">
+        <p class="readout" id="headRead"></p>
+        <div class="passage" id="passage"></div>
+        <p class="hint" id="headStats"></p>
+      </div>
+    </div>
+    <figcaption><b>Figure 6.</b> Where every head of the trained model looks, on a passage from the validation split.
+      Point at a character: the shading on earlier characters is the weight that position puts on them. The
+      statistics below the passage are averages over 32 random validation windows of 256 characters.</figcaption>
+  </figure>
+
+  <p>The heads specialise. In the first layer, <span data-k="prevHeads">two heads</span> put over 90% of their weight on
+    the previous character, as in Figure 4, which hands each position a summary of its neighbour. Second-layer heads
+    look much further back, <span data-k="l2Dist">20 to 80</span> characters on average. Small models trained on
+    repeated text often develop <em>induction heads</em>, which find an earlier copy of the current context and
+    predict what followed it. We looked for them on the repeated phrase “Good morrow, neighbour” in this passage
+    and found none: no head puts more than <span data-k="induction">3%</span> of its weight on the matching earlier
+    position.</p>
+
+  <h2 id="positions">Positions</h2>
+  <p>Attention by itself ignores order. If the past positions are shuffled, each score
+    <span class="m">$q_t \cdot k_s$</span> moves with its key and the weighted sum is unchanged: the output depends on
+    the set of past characters, not their sequence. To give the model order, we add a learned vector for each position
+    to the character's embedding before the first block:</p>
+  <div class="eq">$$x_t^{(0)} = E[\text{token}_t] + P[t], \qquad E \in \mathbb{R}^{V \times C},\; P \in \mathbb{R}^{T \times C}$$</div>
+  <p>The table <span class="m">$P$</span> has one row per position, 256 × 384 =
+    <span data-k="posParams">98,304</span> parameters, which is also why the model cannot read more than 256 characters:
+    it has no vector for position 257.</p>
+
+  <figure id="fig-pos">
+    <div class="poswrap">
+      <canvas id="posCanvas" aria-label="Cosine similarity between learned position embeddings"></canvas>
+      <div>
+        <p class="readout" id="posRead">Point at the map</p>
+        <svg id="posLag" aria-label="Similarity by distance between positions"></svg>
+      </div>
+    </div>
+    <figcaption><b>Figure 7.</b> Cosine similarity between the learned position vectors, for every pair of positions
+      0 to 255 (blue similar, orange opposite). Right: the average similarity by distance between the two positions.
+      <span id="posCaption"></span></figcaption>
+  </figure>
+
+  <h2 id="block">The transformer block</h2>
+  <h3>The MLP</h3>
+  <p>Attention only moves and mixes vectors with weights that sum to one; on its own it computes weighted averages.
+    The MLP adds per-position computation: it expands each vector to <span class="m">$4C = 1536$</span> dimensions,
+    applies a nonlinearity, and projects back:</p>
+  <div class="eq">$$\operatorname{MLP}(x) = \operatorname{GELU}(x W_1 + b_1)\, W_2 + b_2, \qquad
+    \operatorname{GELU}(u) = u\, \Phi(u)$$</div>
+  <p>where <span class="m">$\Phi$</span> is the standard normal CDF, a smooth version of
+    <span class="m">$\max(0, u)$</span>. The MLP holds two thirds of each block's parameters,
+    <span class="m">$8C^2 + 5C$</span> = <span data-k="mlpParams">1,181,568</span>.</p>
+
+  <h3>Residual connections</h3>
+  <p>Each sublayer adds its output to its input instead of replacing it:</p>
+  <div class="eq">$$x \leftarrow x + \operatorname{Attn}(\operatorname{LN}(x)), \qquad x \leftarrow x + \operatorname{MLP}(\operatorname{LN}(x))$$</div>
+  <p>The derivative of <span class="m">$x + f(x)$</span> is <span class="m">$I + \partial f / \partial x$</span>. The
+    identity term gives the gradient a path from the loss to the embeddings that crosses no sublayer, so a 6-layer or a
+    60-layer network gets a usable signal at every depth. It also changes how to think about the network: the vector at
+    each position is a shared stream that every sublayer reads from and writes a small update to.</p>
+
+  <figure id="fig-resid">
+    <svg id="residChart" aria-label="Size of the residual stream and of each sublayer's update by depth"></svg>
+    <figcaption><b>Figure 8.</b> Root-mean-square size of the residual stream entering each block and at the output,
+      with the size of what attention and the MLP add at each layer, averaged over validation windows. The stream starts
+      small (the embeddings were initialised with standard deviation 0.02) and grows steadily as each block writes
+      to it.</figcaption>
+  </figure>
+
+  <h3>LayerNorm</h3>
+  <p>Because the stream grows, the sublayers would see inputs of different scales at different depths. LayerNorm
+    rescales each position's vector to zero mean and unit variance across its <span class="m">$C$</span> features,
+    then applies a learned gain and bias:</p>
+  <div class="eq">$$\operatorname{LN}(x) = \gamma \odot \frac{x - \mu}{\sqrt{\sigma^2 + \epsilon}} + \beta, \qquad
+    \mu = \frac{1}{C}\sum_{i=1}^{C} x_i, \quad \sigma^2 = \frac{1}{C}\sum_{i=1}^{C} (x_i - \mu)^2$$</div>
+  <p>The statistics are per position, over features, so unlike BatchNorm nothing depends on the other examples in the
+    batch, and training and generation behave the same. We normalise <em>before</em> each sublayer (pre-LN, as in
+    GPT-2) rather than after the addition as in the original transformer. Pre-LN leaves the residual path untouched,
+    which makes deep models train stably without a long warmup. A final LayerNorm sits before the output layer,
+    since the stream itself is never normalised.</p>
+
+  <figure class="wide" id="fig-ln">
+    <div class="lnwrap">
+      <div class="ctl">
+        <label class="range">Depth
+          <input type="range" id="lnSlider" min="0" max="6" step="1" value="0" aria-label="Which LayerNorm">
+          <output id="lnOut">1</output></label>
+        <span class="hint" id="lnWhich"></span>
+      </div>
+      <p class="plab" id="lnBeforeLab"></p>
+      <svg id="lnBefore" aria-label="The vector before LayerNorm"></svg>
+      <p class="plab" id="lnAfterLab"></p>
+      <svg id="lnAfter" aria-label="The vector after LayerNorm"></svg>
+    </div>
+    <figcaption><b>Figure 9.</b> The 384 numbers of one real vector, the residual stream at the “B” of “BAPTISTA” in the
+      passage, before and after each LayerNorm of the trained model. The top row keeps the same vertical scale at every
+      depth, so the growth of the stream is visible; after the LayerNorm the vector has the same scale at every depth,
+      up to the learned gain <span class="m">$\gamma$</span>.</figcaption>
+  </figure>
+
+  <h3>The output layer</h3>
+  <p>After the final LayerNorm, a linear layer maps each 384-dimensional vector to 65 logits. Its weight matrix is the
+    token embedding <span class="m">$E$</span> itself, transposed (<em>weight tying</em>): the logit for character
+    <span class="m">$j$</span> is the dot product of the final vector with <span class="m">$j$</span>'s embedding. It
+    saves <span class="m">$V \times C$</span> = <span data-k="tokParams">24,960</span> parameters, which matters little at
+    65 characters but a lot with a 50,000-token vocabulary.</p>
+
+  <h2 id="init">Initialisation</h2>
+  <p>All weight matrices start from <span class="m">$\mathcal{N}(0, 0.02^2)$</span> and biases at zero. The output
+    projections of attention and the MLP, the two layers that write into the residual stream, start smaller, at
+    <span class="m">$0.02 / \sqrt{2L}$</span> with <span class="m">$L = 6$</span> layers. The stream receives
+    <span class="m">$2L$</span> additions, and the variances of independent additions add up, so scaling each one by
+    <span class="m">$1/\sqrt{2L}$</span> keeps the stream's variance at initialisation independent of depth (GPT-2 does
+    the same).</p>
+  <p>The initialisation also predicts the first loss. The final LayerNorm outputs unit-variance features, and the tied
+    output weights have standard deviation 0.02, so each logit has standard deviation
+    <span class="m">$\sqrt{384} \times 0.02 \approx$</span> <span data-k="logitStd">0.392</span>. For small random
+    logits with standard deviation <span class="m">$s$</span>, the expected cross-entropy is about
+    <span class="m">$\ln V + s^2/2$</span> = <span data-k="initPred">4.251</span>. The loss we measured before the first
+    step was <span data-k="initObs">4.248</span>: slightly above the bigram's <span class="m">$\ln 65 = 4.174$</span>,
+    for a reason we can account for.</p>
+
+  <h2 id="training">Training</h2>
+  <p>The training loop is the one from Part 1, with the changes a deeper model needs: a learning rate that warms up
+    and then decays, gradient clipping, weight decay on the weight matrices only, dropout, and bf16 arithmetic.</p>
+  <table class="hp" id="hp"></table>
+
+  <figure class="wide" id="fig-curve">
+    <svg id="curve" aria-label="Training and validation loss of the transformer"></svg>
+    <figcaption><b>Figure 10.</b> Loss during training, estimated every few hundred steps on 50 random batches. The
+      5,000-step run (grey and dashed) overfits: its validation loss bottoms out at step
+      <span data-k="bestStep">1,500</span>, then rises while the training loss keeps falling. The 2,000-step run (blue)
+      ends its learning-rate decay before that point.</figcaption>
+  </figure>
+
+  <p>The model has <span data-k="gptParamsM">10.8M</span> parameters and the training text is about one million
+    characters. Each step reads <span class="m">$64 \times 256 = 16{,}384$</span> characters, so the model sees the
+    whole training text every <span data-k="stepsPerEpoch">61</span> steps, and by step
+    <span data-k="bestStep">1,500</span> it has seen each character about <span data-k="epochsBest">24</span> times. From
+    there it memorises the training text instead of learning more about language: after 5,000 steps its training
+    loss is <span data-k="overTrain">0.586</span> and its validation loss <span data-k="overVal">1.746</span>. Dropout
+    (0.2) and weight decay slow this down but do not stop it. The fix here is to stop earlier: a 2,000-step run, with
+    the cosine decay ending at step 2,000, reaches a lower validation loss than the best point of the long run.</p>
+
+  <h2 id="results">Results</h2>
+  <table class="res" id="results-table"></table>
+  <p>Losses in this table are exact: every position of each split is scored once, in consecutive windows of 256
+    characters. The training curves above are estimates from random batches, which is why they differ in the third
+    decimal.</p>
+
+  <figure class="wide" id="fig-samples">
+    <div class="samples">
+      <div><p class="plab">Bigram</p><pre class="sample" id="sampleBigram"></pre></div>
+      <div><p class="plab">Transformer</p><pre class="sample" id="sampleGpt"></pre></div>
+    </div>
+    <figcaption><b>Figure 11.</b> Text sampled from each model at temperature 1, starting from a newline, as written at
+      the end of training. Not selected or edited.</figcaption>
+  </figure>
+
+  <p>The bigram reproduces the look of the text: letter pairs, short line lengths. The transformer reproduces its
+    structure: a speaker's name in capitals followed by a colon and a newline, lines of verse, mostly real words, and
+    turns that alternate between characters of the plays. What it lacks is meaning across sentences, which needs far
+    more data than one megabyte of Shakespeare.</p>
+
+  <h2 id="limits">Limits</h2>
+  <p>We chose the 2,000-step schedule after seeing the validation curve of the 5,000-step run, so the validation split
+    was used to make a choice, and its loss is slightly optimistic as an estimate of unseen text. Tiny Shakespeare has
+    no separate test split; the next part moves to a much larger dataset where this does not arise. Every result here
+    is one seed. The model reads characters, which makes sequences long and limits the context to 256 characters, a few
+    lines of verse.</p>
+
+  <h3>How the code is checked</h3>
+  <ul class="checks">
+    <li><b>Causality.</b> Changing the input at one position never changes an earlier output, for a single attention
+      layer and for the whole model, and no gradient flows from any later input.</li>
+    <li><b>Two implementations of attention.</b> The model uses PyTorch's fused kernel; a step-by-step reference
+      implementation with an explicit mask must give the same output.</li>
+    <li><b>Initial loss and overfitting.</b> A fresh model scores near <span class="m">$\ln V$</span>, and a small model
+      memorises one batch.</li>
+    <li><b>The figures.</b> The code that extracts attention weights for this page re-runs the model block by block and
+      checks it reproduces the model's own output; attention rows must sum to one with nothing above the diagonal.</li>
+  </ul>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <p>The figures read <code>docs/data/gpt.json</code> and <code>docs/data/runs.json</code>, written by
+    <code>minigpt.export_site</code> from the training logs and checkpoints.</p>
+  <div class="cmd"><pre id="cmd"><code>git clone https://github.com/Adam-Gassem/minigpt-research
+cd minigpt-research && uv sync
+uv run python -m minigpt.train --model gpt --steps 2000 --eval-interval 250 --run-name shakespeare-gpt-2k-s0
+uv run python -m minigpt.train --model gpt --run-name shakespeare-gpt-s0
+uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0 shakespeare-gpt-2k-s0
+uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>A. Vaswani et al. <a href="https://arxiv.org/abs/1706.03762">Attention is all you need</a>, 2017.</li>
+    <li>A. Radford et al. <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">Language models are unsupervised multitask learners</a> (GPT-2), 2019.</li>
+    <li>K. He et al. <a href="https://arxiv.org/abs/1512.03385">Deep residual learning for image recognition</a>, 2015.</li>
+    <li>J. L. Ba, J. R. Kiros and G. E. Hinton. <a href="https://arxiv.org/abs/1607.06450">Layer normalization</a>, 2016.</li>
+    <li>R. Xiong et al. <a href="https://arxiv.org/abs/2002.04745">On layer normalization in the transformer architecture</a>, 2020.</li>
+    <li>D. Hendrycks and K. Gimpel. <a href="https://arxiv.org/abs/1606.08415">Gaussian error linear units (GELUs)</a>, 2016.</li>
+    <li>O. Press and L. Wolf. <a href="https://arxiv.org/abs/1608.05859">Using the output embedding to improve language models</a>, 2017.</li>
+    <li>N. Elhage et al. <a href="https://transformer-circuits.pub/2021/framework/index.html">A mathematical framework for transformer circuits</a>, 2021.</li>
+    <li>C. Olsson et al. <a href="https://transformer-circuits.pub/2022/in-context-learning-and-induction-heads/index.html">In-context learning and induction heads</a>, 2022.</li>
+    <li>A. Karpathy. <a href="https://github.com/karpathy/nanoGPT">nanoGPT</a> and <a href="https://www.youtube.com/watch?v=kCc8FmEb1nY">Let's build GPT: from scratch, in code, spelled out</a>.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="gpt.js"></script>
+</body>
+</html>

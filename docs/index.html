@@ -15,8 +15,12 @@
 
 <header class="top">
   <div class="topin">
-    <a class="brand" href="#">minigpt</a>
-    <a class="gh" href="https://github.com/Adam-Gassem/minigpt-research">Code on GitHub</a>
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html" aria-current="page">Bigram</a>
+      <a href="gpt.html">Transformer</a>
+      <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
   </div>
 </header>
 
@@ -277,6 +281,8 @@ uv run python -m minigpt.train --run-name shakespeare-bigram-s0
 uv run python -m minigpt.export_site --only shakespeare-bigram-s0
 uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 
+  <a class="next" href="gpt.html"><span>Next: Part 2</span>Attention and the transformer, from first principles</a>
+
   <h2 class="refh">References</h2>
   <ol class="refs">
     <li>C. E. Shannon. Prediction and entropy of printed English. <i>Bell System Technical Journal</i>, 1951.</li>
@@ -295,6 +301,7 @@ uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
 <script defer src="main.js"></script>
 </body>
 </html>

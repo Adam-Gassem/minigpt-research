@@ -1,58 +1,8 @@
 {
-  const $ = (id) => document.getElementById(id);
-  const esc = (s) =>
-    String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
-  const show = (ch) => (ch === "\n" ? "↵" : ch === " " ? "␣" : ch);
-  const LN2 = Math.log(2);
-  const resolved = (name) => {
-    // light-dark() needs resolving for canvas: read it back through a real element.
-    const probe = document.createElement("span");
-    probe.style.color = `var(${name})`;
-    document.body.appendChild(probe);
-    const c = getComputedStyle(probe).color;
-    probe.remove();
-    return c;
-  };
-
-  // ---------- table of contents: highlight the section in view ----------
-  const tocLinks = [...document.querySelectorAll("#toc a")];
-  const tocObserver = new IntersectionObserver(
-    (entries) => {
-      for (const e of entries)
-        if (e.isIntersecting)
-          tocLinks.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === `#${e.target.id}`));
-    },
-    { rootMargin: "-20% 0px -70% 0px" }
-  );
-  tocLinks.forEach((a) => tocObserver.observe(document.querySelector(a.getAttribute("href"))));
-
-  // ---------- copy button ----------
-  $("copy").addEventListener("click", async (e) => {
-    const b = e.currentTarget;
-    try {
-      await navigator.clipboard.writeText($("cmd").textContent);
-      b.textContent = "Copied";
-    } catch {
-      b.textContent = "Select to copy";
-    }
-    setTimeout(() => (b.textContent = "Copy"), 1600);
-  });
-
-  // ---------- maths ----------
-  const renderMath = () =>
-    window.renderMathInElement &&
-    renderMathInElement(document.querySelector(".post"), {
-      delimiters: [
-        { left: "$$", right: "$$", display: true },
-        { left: "$", right: "$", display: false },
-      ],
-      throwOnError: false,
-    });
-  if (window.renderMathInElement) renderMath();
-  else addEventListener("load", renderMath);
+  const { $, esc, show, LN2, resolved, loadFailed } = MG;
 
   function start(D, R) {
-    const run = R.runs[0];
+    const run = R.runs.find((r) => r.name === "shakespeare-bigram-s0") ?? R.runs[0];
     const V = D.vocab.length;
     const P = D.learned.probs;
     const B = D.baselines;
@@ -445,12 +395,7 @@
     gen();
 
     // redraw canvases when the theme changes
-    const themeObserver = new MutationObserver(() => {
-      drawArch();
-      drawHeat();
-    });
-    themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
-    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", () => {
+    MG.onTheme(() => {
       drawArch();
       drawHeat();
     });
@@ -458,10 +403,5 @@
 
   Promise.all([fetch("data/shakespeare.json").then((r) => r.json()), fetch("data/runs.json").then((r) => r.json())])
     .then(([D, R]) => start(D, R))
-    .catch((err) => {
-      console.error(err);
-      const p = document.createElement("p");
-      p.textContent = "The figures need the data files. Serve the docs folder over HTTP: python -m http.server -d docs";
-      document.querySelector(".summary").after(p);
-    });
+    .catch(loadFailed);
 }
