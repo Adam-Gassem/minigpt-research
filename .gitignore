@@ -224,7 +224,7 @@ __marimo__/
 notebooks/
 
 # Project artifacts
-data/
+/data/
 checkpoints/
 runs/
 wandb/
