@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -30,6 +32,49 @@ class BigramLM(nn.Module):
             # cross_entropy expects (N, V) logits and (N,) targets: flatten batch and time.
             loss = F.cross_entropy(logits.flatten(0, 1), targets.flatten())
         return logits, loss
+
+
+def causal_attention(q: torch.Tensor, k: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
+    """Reference causal attention, written out step by step. Inputs are (B, H, T, d).
+
+    Position t mixes the values of positions 0..t, weighted by softmax(q_t . k_s / sqrt(d)).
+    The model uses PyTorch's fused kernel instead; the tests check that both agree.
+    """
+    T, d = q.shape[-2:]
+    scores = q @ k.transpose(-2, -1) / math.sqrt(d)  # (B, H, T, T): row t scores every s
+    future = torch.ones(T, T, dtype=torch.bool, device=q.device).triu(diagonal=1)
+    scores = scores.masked_fill(future, float("-inf"))  # s > t gets weight exp(-inf) = 0
+    return scores.softmax(dim=-1) @ v  # (B, H, T, d)
+
+
+class CausalSelfAttention(nn.Module):
+    """Multi-head causal self-attention.
+
+    Each head projects the input to queries, keys and values of size d = n_embd / n_head,
+    attends over the past within its own subspace, and the heads' outputs are concatenated
+    and projected back to n_embd.
+    """
+
+    def __init__(self, n_embd: int, n_head: int, dropout: float = 0.0) -> None:
+        super().__init__()
+        if n_embd % n_head != 0:
+            raise ValueError(f"n_embd={n_embd} must be divisible by n_head={n_head}")
+        self.n_head = n_head
+        self.dropout = dropout
+        self.qkv = nn.Linear(n_embd, 3 * n_embd)  # q, k and v for all heads in one matmul
+        self.proj = nn.Linear(n_embd, n_embd)
+        self.resid_dropout = nn.Dropout(dropout)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        B, T, C = x.shape
+        q, k, v = self.qkv(x).split(C, dim=-1)
+        # (B, T, C) -> (B, H, T, d): each head becomes a batch dimension
+        q, k, v = (t.view(B, T, self.n_head, C // self.n_head).transpose(1, 2) for t in (q, k, v))
+        y = F.scaled_dot_product_attention(
+            q, k, v, dropout_p=self.dropout if self.training else 0.0, is_causal=True
+        )
+        y = y.transpose(1, 2).reshape(B, T, C)  # concatenate the heads
+        return self.resid_dropout(self.proj(y))
 
 
 @torch.no_grad()
