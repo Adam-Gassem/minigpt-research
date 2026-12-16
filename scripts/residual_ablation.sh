@@ -4,9 +4,12 @@
 #
 #   bash scripts/residual_ablation.sh            # CSV logs in runs/ only
 #   bash scripts/residual_ablation.sh --wandb    # also stream to wandb, grouped as "residual-ablation"
+#   SEED=1 bash scripts/residual_ablation.sh --wandb
 #
-# Extra arguments are passed to every run (for example --seed 1).
+# Run names end in -s<SEED> (default 0); seed 0 overwrites the runs the website uses. Other
+# arguments are passed to every run.
 set -euo pipefail
+SEED="${SEED:-0}"
 cd "$(dirname "$0")/.."
 
 for layers in 1 2 6; do
@@ -20,7 +23,7 @@ for layers in 1 2 6; do
       suffix="-nores"
     fi
     uv run python -m minigpt.train --model gpt --steps 2000 --eval-interval 250 \
-      --n-layer "$layers" "${flags[@]}" --run-name "${name}${suffix}-s0" \
+      --n-layer "$layers" "${flags[@]}" --seed "$SEED" --run-name "${name}${suffix}-s${SEED}" \
       --wandb-group residual-ablation "$@"
   done
 done
