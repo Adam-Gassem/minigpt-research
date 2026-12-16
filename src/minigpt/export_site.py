@@ -20,14 +20,17 @@ from pathlib import Path
 from minigpt.analysis import shakespeare_report
 from minigpt.gpt_analysis import gpt_report, overfit_report, residual_study
 
+
 # Runs of the residual-connection ablation, by depth and with or without skip connections.
+def _ablation_run(depth: int, residual: bool, seed: int) -> str:
+    layers = "" if depth == 6 else f"-L{depth}"  # the 6-block run is the Part 2 baseline
+    return f"shakespeare-gpt-2k{layers}{'' if residual else '-nores'}-s{seed}"
+
+
 RESIDUAL_RUNS = {
-    "1-res": "shakespeare-gpt-2k-L1-s0",
-    "1-nores": "shakespeare-gpt-2k-L1-nores-s0",
-    "2-res": "shakespeare-gpt-2k-L2-s0",
-    "2-nores": "shakespeare-gpt-2k-L2-nores-s0",
-    "6-res": "shakespeare-gpt-2k-s0",
-    "6-nores": "shakespeare-gpt-2k-nores-s0",
+    f"{depth}-{'res' if res else 'nores'}": [_ablation_run(depth, res, seed) for seed in (0, 1)]
+    for depth in (1, 2, 6)
+    for res in (True, False)
 }
 
 # Config keys worth showing on the site; everything else (paths, device) stays private.
@@ -112,7 +115,9 @@ def main() -> None:
 
     run_dirs = sorted(d for d in Path(args.runs_dir).iterdir() if d.is_dir())
     if args.only:
-        run_dirs = [d for d in run_dirs if d.name in set(args.only)]
+        # the residual ablation's runs are always exported: the Part 2 figures need them
+        keep = set(args.only) | {name for names in RESIDUAL_RUNS.values() for name in names}
+        run_dirs = [d for d in run_dirs if d.name in keep]
     runs = [r for r in map(load_run, run_dirs) if r is not None]
 
     out = Path(args.out)

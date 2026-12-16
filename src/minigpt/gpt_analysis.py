@@ -326,29 +326,42 @@ def _block_grad_norms(model: GPT, x: torch.Tensor, y: torch.Tensor) -> list[floa
 
 
 def residual_study(
-    runs: dict[str, str], runs_dir: Path, data_dir: str | Path = "data", device: str | None = None
+    runs: dict[str, list[str]],
+    runs_dir: Path,
+    data_dir: str | Path = "data",
+    device: str | None = None,
 ) -> dict:
     """The same GPT trained with and without residual connections, at several depths.
 
-    `runs` maps a label such as "6-res" or "6-nores" to a run name. For the 6-layer pair, it
-    also measures position spread and per-block gradient norms at initialisation and after
-    training, on one fixed batch of validation windows.
+    `runs` maps a label such as "6-res" or "6-nores" to its run names, one per seed. For the
+    6-layer pair, it also measures position spread and per-block gradient norms at
+    initialisation and after training (first seed), on one fixed batch of validation windows.
     """
     device = device or ("cuda" if torch.cuda.is_available() else "cpu")
     train, val, tok = load_shakespeare(data_dir)
     out: dict = {"runs": {}}
-    for label, name in runs.items():
-        ckpt = Path(runs_dir) / name / "model.pt"
-        if not ckpt.exists():
-            continue
-        model, _ = load_gpt(ckpt, device)
-        out["runs"][label] = {
-            "run": name,
-            "n_layer": model.config.n_layer,
-            "residual": model.config.residual,
-            "train": round(full_split_loss(model, train, device), 4),
-            "val": round(full_split_loss(model, val, device), 4),
-        }
+    for label, names in runs.items():
+        seeds = []
+        for name in names:
+            ckpt = Path(runs_dir) / name / "model.pt"
+            if not ckpt.exists():
+                continue
+            model, _ = load_gpt(ckpt, device)
+            seeds.append(
+                {
+                    "run": name,
+                    "seed": torch.load(ckpt, map_location="cpu")["config"]["seed"],
+                    "train": round(full_split_loss(model, train, device), 4),
+                    "val": round(full_split_loss(model, val, device), 4),
+                }
+            )
+        if seeds:
+            out["runs"][label] = {
+                "n_layer": model.config.n_layer,
+                "residual": model.config.residual,
+                "seeds": seeds,
+                "val": round(sum(r["val"] for r in seeds) / len(seeds), 4),
+            }
 
     g = torch.Generator().manual_seed(0)
     starts = torch.randint(len(val) - 257, (16,), generator=g)
@@ -367,7 +380,7 @@ def residual_study(
             probes[key]["init"]["update_ratio"] = _update_ratios(fresh, x)
         label = f"6-{key}"
         if label in out["runs"]:
-            model, _ = load_gpt(Path(runs_dir) / runs[label] / "model.pt", device)
+            model, _ = load_gpt(Path(runs_dir) / runs[label][0] / "model.pt", device)
             with torch.no_grad():
                 spread = _position_spread(model, x)
             probes[key]["trained"] = {"spread": spread, "grad": _block_grad_norms(model, x, y)}
