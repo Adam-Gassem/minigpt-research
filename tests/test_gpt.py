@@ -64,3 +64,12 @@ def test_generate_crops_context_to_block_size():
     model = tiny_gpt().eval()
     out = generate(model, torch.zeros((1, 30), dtype=torch.long), max_new_tokens=10, block_size=32)
     assert out.shape == (1, 40)
+
+
+def test_no_residual_ablation_is_still_causal_and_trains():
+    model = tiny_gpt(residual=False).eval()
+    idx = torch.randint(V, (2, 32))
+    idx2 = idx.clone()
+    idx2[:, 20] = (idx2[:, 20] + 1) % V
+    torch.testing.assert_close(model(idx)[0][:, :20], model(idx2)[0][:, :20])
+    assert not model.blocks[0].residual

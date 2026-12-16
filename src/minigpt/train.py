@@ -51,6 +51,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--n-head", type=int, default=6)
     p.add_argument("--n-embd", type=int, default=384)
     p.add_argument("--dropout", type=float, default=0.2)
+    p.add_argument(
+        "--no-residual", dest="residual", action="store_false", help="ablation: no skip connections"
+    )
     p.add_argument("--eval-interval", type=int, default=500)
     p.add_argument("--eval-iters", type=int, default=50)
     p.add_argument("--log-interval", type=int, default=50, help="steps between train-loss logs")
@@ -79,6 +82,7 @@ def build_model(args, vocab_size: int) -> torch.nn.Module:
         n_head=args.n_head,
         n_embd=args.n_embd,
         dropout=args.dropout,
+        residual=args.residual,
     )
     return GPT(config)
 

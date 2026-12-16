@@ -99,14 +99,19 @@ class Block(nn.Module):
     gradient reaches early layers without passing through every sublayer.
     """
 
-    def __init__(self, n_embd: int, n_head: int, dropout: float = 0.0) -> None:
+    def __init__(
+        self, n_embd: int, n_head: int, dropout: float = 0.0, residual: bool = True
+    ) -> None:
         super().__init__()
+        self.residual = residual  # False only for the ablation without skip connections
         self.ln1 = nn.LayerNorm(n_embd)
         self.attn = CausalSelfAttention(n_embd, n_head, dropout)
         self.ln2 = nn.LayerNorm(n_embd)
         self.mlp = MLP(n_embd, dropout)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if not self.residual:
+            return self.mlp(self.ln2(self.attn(self.ln1(x))))
         x = x + self.attn(self.ln1(x))
         x = x + self.mlp(self.ln2(x))
         return x
@@ -120,6 +125,7 @@ class GPTConfig:
     n_head: int = 6
     n_embd: int = 384
     dropout: float = 0.2
+    residual: bool = True
 
 
 class GPT(nn.Module):
@@ -132,7 +138,8 @@ class GPT(nn.Module):
         self.pos_emb = nn.Embedding(config.block_size, config.n_embd)
         self.drop = nn.Dropout(config.dropout)
         self.blocks = nn.ModuleList(
-            Block(config.n_embd, config.n_head, config.dropout) for _ in range(config.n_layer)
+            Block(config.n_embd, config.n_head, config.dropout, config.residual)
+            for _ in range(config.n_layer)
         )
         self.ln_f = nn.LayerNorm(config.n_embd)
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
