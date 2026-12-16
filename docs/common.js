@@ -28,6 +28,30 @@ window.MG = (() => {
   );
   tocLinks.forEach((a) => tocObserver.observe(document.querySelector(a.getAttribute("href"))));
 
+  // wide figures extend under the fixed table of contents: fade it out while one overlaps it
+  const toc = document.querySelector(".toc");
+  const wides = [...document.querySelectorAll(".wide")];
+  let tocQueued = false;
+  const updateToc = () => {
+    tocQueued = false;
+    if (!toc || getComputedStyle(toc).display === "none") return;
+    const t = toc.getBoundingClientRect();
+    const hit = wides.some((f) => {
+      const r = f.getBoundingClientRect();
+      return r.left < t.right + 16 && r.bottom > t.top - 16 && r.top < t.bottom + 16;
+    });
+    toc.classList.toggle("hidden", hit);
+  };
+  const queueToc = () => {
+    if (!tocQueued) {
+      tocQueued = true;
+      requestAnimationFrame(updateToc);
+    }
+  };
+  addEventListener("scroll", queueToc, { passive: true });
+  addEventListener("resize", queueToc);
+  queueToc();
+
   // copy button for the reproduce command
   const copy = $("copy");
   if (copy)

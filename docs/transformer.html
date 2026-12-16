@@ -18,7 +18,7 @@
     <a class="brand" href="index.html">minigpt</a>
     <nav class="parts" aria-label="Articles">
       <a href="index.html">Bigram</a>
-      <a href="gpt.html" aria-current="page">Transformer</a>
+      <a href="transformer.html" aria-current="page">Transformer</a>
       <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
     </nav>
   </div>
@@ -34,7 +34,10 @@
     <li><a href="#mask">The causal mask</a></li>
     <li><a href="#heads">Multiple heads</a></li>
     <li><a href="#positions">Positions</a></li>
-    <li><a href="#block">The block</a></li>
+    <li><a href="#block">Inside a block</a></li>
+    <li><a href="#stack">Sequence and parallel</a></li>
+    <li><a href="#residual">Residual connections</a></li>
+    <li><a href="#layernorm">LayerNorm</a></li>
     <li><a href="#init">Initialisation</a></li>
     <li><a href="#training">Training</a></li>
     <li><a href="#results">Results</a></li>
@@ -82,8 +85,10 @@
       <div class="archinfo" id="archInfo"></div>
     </div>
     <figcaption><b>Figure 2.</b> The GPT we train. Shapes are for one batch: <span class="m">$B = 64$</span> windows of
-      <span class="m">$T = 256$</span> characters, width <span class="m">$C = 384$</span>. Select a component to see
-      what it computes and how many parameters it holds. The output layer reuses the token embedding matrix.</figcaption>
+      <span class="m">$T = 256$</span> characters, width <span class="m">$C = 384$</span>. The vertical line on the left
+      is the residual stream: each sublayer branches off it, and its output is added back at ⊕. Those additions are
+      the residual connections. Select a component to see what it computes and how many parameters it holds. The
+      dashed line marks that the output layer reuses the token embedding matrix.</figcaption>
   </figure>
 
   <h2 id="context">Mixing in the past</h2>
@@ -272,33 +277,153 @@
       <span id="posCaption"></span></figcaption>
   </figure>
 
-  <h2 id="block">The transformer block</h2>
+  <h2 id="block">Inside a block</h2>
+  <p>A block has two sublayers, attention and an MLP, applied one after the other. Each reads the residual stream
+    through a LayerNorm and adds its result back to it. With <span class="m">$x^{(\ell)} \in \mathbb{R}^{T \times C}$</span>
+    the stream entering block <span class="m">$\ell$</span>:</p>
+  <div class="eq">$$x^{(\ell + \frac12)} = x^{(\ell)} + \operatorname{Attn}_\ell\big(\operatorname{LN}(x^{(\ell)})\big), \qquad
+    x^{(\ell + 1)} = x^{(\ell + \frac12)} + \operatorname{MLP}_\ell\big(\operatorname{LN}(x^{(\ell + \frac12)})\big)$$</div>
+  <p>The two additions are the block's two residual connections, covered below. The MLP reads
+    <span class="m">$x^{(\ell + \frac12)}$</span>, the stream after attention has written to it, so the order inside a
+    block matters: first the positions exchange information, then each position processes what it received.</p>
+
   <h3>The MLP</h3>
-  <p>Attention only moves and mixes vectors with weights that sum to one; on its own it computes weighted averages.
-    The MLP adds per-position computation: it expands each vector to <span class="m">$4C = 1536$</span> dimensions,
-    applies a nonlinearity, and projects back:</p>
+  <p>Attention only mixes vectors with weights that sum to one: on its own it computes weighted averages. The MLP adds
+    computation at each position: it expands each vector to <span class="m">$4C = 1536$</span> dimensions, applies a
+    nonlinearity, and projects back:</p>
   <div class="eq">$$\operatorname{MLP}(x) = \operatorname{GELU}(x W_1 + b_1)\, W_2 + b_2, \qquad
     \operatorname{GELU}(u) = u\, \Phi(u)$$</div>
-  <p>where <span class="m">$\Phi$</span> is the standard normal CDF, a smooth version of
-    <span class="m">$\max(0, u)$</span>. The MLP holds two thirds of each block's parameters,
-    <span class="m">$8C^2 + 5C$</span> = <span data-k="mlpParams">1,181,568</span>.</p>
+  <p>where <span class="m">$\Phi$</span> is the standard normal CDF, which makes GELU a smooth version of
+    <span class="m">$\max(0, u)$</span>. The same MLP is applied to every position independently. It holds two thirds of
+    each block's parameters, <span class="m">$8C^2 + 5C$</span> = <span data-k="mlpParams">1,181,568</span>.</p>
 
-  <h3>Residual connections</h3>
-  <p>Each sublayer adds its output to its input instead of replacing it:</p>
-  <div class="eq">$$x \leftarrow x + \operatorname{Attn}(\operatorname{LN}(x)), \qquad x \leftarrow x + \operatorname{MLP}(\operatorname{LN}(x))$$</div>
-  <p>The derivative of <span class="m">$x + f(x)$</span> is <span class="m">$I + \partial f / \partial x$</span>. The
-    identity term gives the gradient a path from the loss to the embeddings that crosses no sublayer, so a 6-layer or a
-    60-layer network gets a usable signal at every depth. It also changes how to think about the network: the vector at
-    each position is a shared stream that every sublayer reads from and writes a small update to.</p>
+  <h2 id="stack">Sequential blocks, parallel heads</h2>
+  <p>The model repeats things in two different ways, and it is worth keeping them apart.</p>
+  <ul class="checks">
+    <li><b>The six blocks run in sequence.</b> Block <span class="m">$\ell + 1$</span> reads the stream that blocks
+      <span class="m">$1, \dots, \ell$</span> have written, so it cannot start until block <span class="m">$\ell$</span>
+      has finished. Each block has its own weights, <span data-k="blockParams">1,774,464</span> parameters, and nothing
+      is shared between blocks. Depth is the number of these steps: a computation in several stages, such as first
+      finding the previous character and then using it to recognise a word, needs a block for each stage.</li>
+    <li><b>The six heads inside one attention layer run in parallel.</b> They all read the same input,
+      <span class="m">$\operatorname{LN}(x^{(\ell)})$</span>, compute their attention independently in separate
+      64-dimensional subspaces, and their outputs are concatenated and projected by <span class="m">$W_O$</span>. A head
+      never sees the output of another head in the same layer; the heads of block <span class="m">$\ell + 1$</span> can
+      read what every head of block <span class="m">$\ell$</span> wrote.</li>
+    <li><b>All positions are computed at once.</b> In training, the 256 positions of a window go through each layer
+      together, which the causal mask makes valid. Generation still needs one run of the model per new character,
+      because each step needs the character sampled at the step before.</li>
+  </ul>
+  <p>Some later models (GPT-J, PaLM) also run the attention and MLP of a block in parallel from the same input,
+    <span class="m">$x + \operatorname{Attn}(\operatorname{LN}(x)) + \operatorname{MLP}(\operatorname{LN}(x))$</span>, to
+    save time. We keep the sequential form of GPT-2.</p>
+
+  <figure class="wide" id="fig-stack">
+    <div class="stackwrap">
+      <div class="ctl" id="stackModes" role="group" aria-label="What to highlight"></div>
+      <div class="stacksvg"><svg id="stackSvg" viewBox="0 0 980 290" role="img" aria-label="The network unrolled: six blocks along the residual stream"></svg></div>
+      <p class="hint" id="stackInfo"></p>
+    </div>
+    <figcaption><b>Figure 8.</b> The whole network laid out from left to right. The horizontal line is the residual
+      stream. Each block branches off it twice, to attention and to the MLP, and each branch adds its result back at
+      ⊕. Blocks follow one another along the stream; inside each attention layer the six heads sit side by side and
+      read the same input. Select a head to see what it does in the trained model.</figcaption>
+  </figure>
+
+  <h2 id="residual">Residual connections</h2>
+  <h3>Where they are</h3>
+  <p>There are two in each block, twelve in all: one around attention and one around the MLP. Each starts at the
+    stream <em>before</em> the LayerNorm and ends at the ⊕ <em>after</em> the sublayer, so the sublayer's output is
+    added to the stream instead of replacing it. In Figures 2 and 8 they are the straight line that runs past every
+    sublayer. The stream itself starts as the sum of the token and position embeddings.</p>
+  <p>Unrolling the twelve additions shows what the final vector is:</p>
+  <div class="eq">$$x^{(L)} = x^{(0)} + \sum_{\ell=1}^{L} \big( a_\ell + m_\ell \big)$$</div>
+  <p>where <span class="m">$a_\ell$</span> and <span class="m">$m_\ell$</span> are what the attention and the MLP of
+    block <span class="m">$\ell$</span> wrote. The vector the output layer reads is the embedding plus the sum of every
+    sublayer's contribution, and each sublayer reads the sum of everything written before it. That is why the vector
+    at each position is called the <em>residual stream</em>: a shared channel that every sublayer reads from and writes
+    to.</p>
+
+  <h3>Why they are needed</h3>
+  <p><b>They keep information.</b> An attention output is a weighted average of value vectors. Without the skip, the
+    vector at position <span class="m">$t$</span> after the layer is only that average, so position
+    <span class="m">$t$</span> keeps its own character only if its heads keep attending to <span class="m">$t$</span>.
+    Averages of averages grow more alike at each layer, and repeated attention without skip connections drives every
+    position towards the same vector. With the skip, <span class="m">$x_t$</span> passes through unchanged and the
+    sublayer only adds to it.</p>
+  <p><b>They give the gradient a direct path.</b> The derivative of <span class="m">$x + f(x)$</span> is
+    <span class="m">$I + J$</span>, with <span class="m">$J = \partial f / \partial x$</span>. Across blocks, these
+    multiply:</p>
+  <div class="eq">$$\frac{\partial x^{(L)}}{\partial x^{(\ell)}} = \prod_{k=\ell}^{L-1} \big( I + J_k \big)
+    = I + \sum_{k} J_k + \dots \qquad \text{versus} \qquad \prod_{k=\ell}^{L-1} J_k \ \text{ without skips}$$</div>
+  <p>Without skips, the gradient reaching an early layer is a product of Jacobians, which can shrink or grow
+    exponentially with depth. With them, the expansion contains the identity, so the loss always reaches every layer.
+    This is why residual connections were introduced, for image networks over 100 layers deep.</p>
+  <p><b>They make depth cheap to add.</b> Each block contributes one more term to a sum instead of transforming
+    everything before it, so a block that has learned nothing useful can stay out of the way by writing little. The
+    layers that write to the stream are initialised small so that these terms stay bounded however many blocks there are
+    (see <a href="#init">Initialisation</a>). In our model at initialisation, attention adds
+    <span data-k="initAttn">0.24 to 0.34</span> times the stream's size at each block, and the MLP between
+    <span data-k="initMlpMax">1.7</span> times (block 1, where the embeddings are still tiny) and
+    <span data-k="initMlpMin">0.4</span> times (block 6).</p>
+
+  <h3>What happens without them</h3>
+  <p>To test this, we trained the same model with the skips removed, so that each block computes
+    <span class="m">$x \leftarrow \operatorname{MLP}(\operatorname{LN}(\operatorname{Attn}(\operatorname{LN}(x))))$</span>,
+    with everything else unchanged, at three depths.</p>
+
+  <figure class="wide" id="fig-ablate">
+    <div class="duo">
+      <div><p class="plab">Validation loss after 2,000 steps</p><svg id="ablateBars" aria-label="Validation loss with and without residual connections at 1, 2 and 6 blocks"></svg></div>
+      <div><p class="plab">Six blocks, during training</p><svg id="ablateCurve" aria-label="Validation loss during training with and without residual connections"></svg></div>
+    </div>
+    <figcaption><b>Figure 9.</b> The same model with residual connections (blue) and without (orange). Losses on the
+      left are exact, over the full validation split; the curves on the right are the estimates logged during training.
+      Dashed lines mark the unigram and bigram baselines from Part 1.</figcaption>
+  </figure>
+
+  <p>With one block, removing the skips costs little (<span data-k="nores1">1.657</span> against
+    <span data-k="res1">1.612</span>). With two or six blocks, the model without them never gets past
+    <span data-k="nores6">3.36</span>, which is the unigram loss: it learns how often each character occurs and nothing
+    about context. In shorter runs we also tried lower learning rates (3e-4 and 1e-4) without skips, and they stalled at
+    the same value. With skips, every extra block helps.</p>
+
+  <figure class="wide" id="fig-collapse">
+    <div class="duo">
+      <div><p class="plab">How different the positions stay</p><svg id="spreadChart" aria-label="Spread between positions after each block"></svg></div>
+      <div>
+        <div class="plabrow"><p class="plab">Gradient reaching each block</p>
+          <div class="ctl tight" id="gradModes" role="group" aria-label="When to measure"></div></div>
+        <svg id="gradChart" aria-label="Gradient norm of each block's parameters"></svg>
+      </div>
+    </div>
+    <figcaption><b>Figure 10.</b> Inside the six-block models, on 16 fixed validation windows. Left: the spread of
+      the vectors around their mean across the window's positions, relative to their size, after each block (1 means
+      the positions are as different as they are large, 0 that they are all the same vector). Right: the norm of the
+      gradient of the loss with respect to each block's parameters.</figcaption>
+  </figure>
+
+  <p>Figure 10 shows why. At initialisation, the model without skips already makes the positions much more alike:
+    after six blocks their spread is <span data-k="spreadNoInit">0.16</span>, against
+    <span data-k="spreadResInit">0.79</span> with skips. After training, the spread without skips is zero from block 4
+    on: every position holds the same vector, so the output can no longer depend on the input. Gradients were not the
+    problem at the start. At initialisation the blocks without skips received <em>larger</em> gradients than with them.
+    But once the positions have collapsed, blocks 1 to 5 receive no gradient at all, and the model cannot leave that
+    state. At six blocks, then, residual connections matter mainly because they keep information; the gradient
+    argument becomes decisive in much deeper networks.</p>
+
+  <h3>The stream grows with depth</h3>
+  <p>Because every sublayer adds to it and nothing subtracts, the stream gets larger as it goes up.</p>
 
   <figure id="fig-resid">
     <svg id="residChart" aria-label="Size of the residual stream and of each sublayer's update by depth"></svg>
-    <figcaption><b>Figure 8.</b> Root-mean-square size of the residual stream entering each block and at the output,
+    <figcaption><b>Figure 11.</b> Root-mean-square size of the residual stream entering each block and at the output,
       with the size of what attention and the MLP add at each layer, averaged over validation windows. The stream starts
       small (the embeddings were initialised with standard deviation 0.02) and grows steadily as each block writes
       to it.</figcaption>
   </figure>
 
+  <h2 id="layernorm">LayerNorm and the output layer</h2>
   <h3>LayerNorm</h3>
   <p>Because the stream grows, the sublayers would see inputs of different scales at different depths. LayerNorm
     rescales each position's vector to zero mean and unit variance across its <span class="m">$C$</span> features,
@@ -307,9 +432,10 @@
     \mu = \frac{1}{C}\sum_{i=1}^{C} x_i, \quad \sigma^2 = \frac{1}{C}\sum_{i=1}^{C} (x_i - \mu)^2$$</div>
   <p>The statistics are per position, over features, so unlike BatchNorm nothing depends on the other examples in the
     batch, and training and generation behave the same. We normalise <em>before</em> each sublayer (pre-LN, as in
-    GPT-2) rather than after the addition as in the original transformer. Pre-LN leaves the residual path untouched,
-    which makes deep models train stably without a long warmup. A final LayerNorm sits before the output layer,
-    since the stream itself is never normalised.</p>
+    GPT-2) rather than after the addition as in the original transformer, which computed
+    <span class="m">$\operatorname{LN}(x + f(x))$</span>. Pre-LN leaves the residual path itself untouched, so the
+    identity path of the previous section is exact, which makes deep models train stably without a long warmup. A final
+    LayerNorm sits before the output layer, since the stream itself is never normalised.</p>
 
   <figure class="wide" id="fig-ln">
     <div class="lnwrap">
@@ -324,7 +450,7 @@
       <p class="plab" id="lnAfterLab"></p>
       <svg id="lnAfter" aria-label="The vector after LayerNorm"></svg>
     </div>
-    <figcaption><b>Figure 9.</b> The 384 numbers of one real vector, the residual stream at the “B” of “BAPTISTA” in the
+    <figcaption><b>Figure 12.</b> The 384 numbers of one real vector, the residual stream at the “B” of “BAPTISTA” in the
       passage, before and after each LayerNorm of the trained model. The top row keeps the same vertical scale at every
       depth, so the growth of the stream is visible; after the LayerNorm the vector has the same scale at every depth,
       up to the learned gain <span class="m">$\gamma$</span>.</figcaption>
@@ -359,7 +485,7 @@
 
   <figure class="wide" id="fig-curve">
     <svg id="curve" aria-label="Training and validation loss of the transformer"></svg>
-    <figcaption><b>Figure 10.</b> Loss during training, estimated every few hundred steps on 50 random batches. The
+    <figcaption><b>Figure 13.</b> Loss during training, estimated every few hundred steps on 50 random batches. The
       5,000-step run (grey and dashed) overfits: its validation loss bottoms out at step
       <span data-k="bestStep">1,500</span>, then rises while the training loss keeps falling. The 2,000-step run (blue)
       ends its learning-rate decay before that point.</figcaption>
@@ -385,7 +511,7 @@
       <div><p class="plab">Bigram</p><pre class="sample" id="sampleBigram"></pre></div>
       <div><p class="plab">Transformer</p><pre class="sample" id="sampleGpt"></pre></div>
     </div>
-    <figcaption><b>Figure 11.</b> Text sampled from each model at temperature 1, starting from a newline, as written at
+    <figcaption><b>Figure 14.</b> Text sampled from each model at temperature 1, starting from a newline, as written at
       the end of training. Not selected or edited.</figcaption>
   </figure>
 
@@ -414,13 +540,15 @@
   </ul>
 
   <h2 id="reproduce">Reproduce</h2>
-  <p>The figures read <code>docs/data/gpt.json</code> and <code>docs/data/runs.json</code>, written by
+  <p>The figures read <code>docs/data/transformer.json</code> and <code>docs/data/runs.json</code>, written by
     <code>minigpt.export_site</code> from the training logs and checkpoints.</p>
   <div class="cmd"><pre id="cmd"><code>git clone https://github.com/Adam-Gassem/minigpt-research
 cd minigpt-research && uv sync
 uv run python -m minigpt.train --model gpt --steps 2000 --eval-interval 250 --run-name shakespeare-gpt-2k-s0
 uv run python -m minigpt.train --model gpt --run-name shakespeare-gpt-s0
-uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0 shakespeare-gpt-2k-s0
+uv run python -m minigpt.train --model gpt --steps 2000 --eval-interval 250 --no-residual --run-name shakespeare-gpt-2k-nores-s0
+# and with --n-layer 1 / 2, with and without --no-residual: shakespeare-gpt-2k-L{1,2}[-nores]-s0
+uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0 shakespeare-gpt-2k-s0 shakespeare-gpt-2k-nores-s0
 uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 
   <h2 class="refh">References</h2>
@@ -428,6 +556,7 @@ uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
     <li>A. Vaswani et al. <a href="https://arxiv.org/abs/1706.03762">Attention is all you need</a>, 2017.</li>
     <li>A. Radford et al. <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">Language models are unsupervised multitask learners</a> (GPT-2), 2019.</li>
     <li>K. He et al. <a href="https://arxiv.org/abs/1512.03385">Deep residual learning for image recognition</a>, 2015.</li>
+    <li>Y. Dong, J.-B. Cordonnier and A. Loukas. <a href="https://arxiv.org/abs/2103.03404">Attention is not all you need: pure attention loses rank doubly exponentially with depth</a>, 2021.</li>
     <li>J. L. Ba, J. R. Kiros and G. E. Hinton. <a href="https://arxiv.org/abs/1607.06450">Layer normalization</a>, 2016.</li>
     <li>R. Xiong et al. <a href="https://arxiv.org/abs/2002.04745">On layer normalization in the transformer architecture</a>, 2020.</li>
     <li>D. Hendrycks and K. Gimpel. <a href="https://arxiv.org/abs/1606.08415">Gaussian error linear units (GELUs)</a>, 2016.</li>
@@ -447,6 +576,6 @@ uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
-<script defer src="gpt.js"></script>
+<script defer src="transformer.js"></script>
 </body>
 </html>

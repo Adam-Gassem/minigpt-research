@@ -48,6 +48,8 @@ svg, canvas { display: block; max-width: 100%; }
 .toc a:hover { color: var(--ink); }
 .toc a.on { color: var(--ink); border-left-color: var(--accent); }
 @media (min-width: 1240px) { .toc { display: block; } }
+.toc { transition: opacity .2s; }
+.toc.hidden { opacity: 0; pointer-events: none; }
 
 /* article */
 .post { max-width: calc(var(--col) + 2 * max(4vw, 16px)); margin: 0 auto; padding: 0 max(4vw, 16px) 40px; }
@@ -280,9 +282,42 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .samples { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; font-family: var(--sans); }
 .samples .sample { min-height: 0; font-size: 13.5px; }
 
+/* network unrolled */
+.stackwrap { background: var(--panel); border-radius: 12px; padding: clamp(16px, 2.6vw, 28px); font-family: var(--sans); }
+.stackwrap .ctl { margin: 0 0 14px; gap: 8px; }
+.stacksvg { overflow-x: auto; }
+#stackSvg { width: 100%; min-width: 720px; height: auto; font-family: var(--sans); }
+#stackSvg .at { font-size: 14px; font-weight: 600; fill: var(--ink); text-anchor: middle; }
+#stackSvg .as { font-size: 12px; fill: var(--mute); text-anchor: middle; }
+#stackSvg .sbox rect, #stackSvg .sub { fill: var(--bg); stroke: var(--line); stroke-width: 1.5; }
+#stackSvg .bframe { fill: color-mix(in srgb, var(--ink) 3%, transparent); stroke: var(--line); stroke-width: 1.2; stroke-dasharray: 5 4; transition: stroke .2s; }
+#stackSvg .bframe.hl { stroke: var(--accent); stroke-width: 2; stroke-dasharray: none; }
+#stackSvg .seqn { font: 700 18px var(--sans); fill: var(--accent); text-anchor: middle; }
+#stackSvg .stream { fill: none; stroke: var(--mute); stroke-width: 2.5; transition: stroke .2s, stroke-width .2s; }
+#stackSvg .stream.hl { stroke: var(--accent); stroke-width: 5; }
+#stackSvg .br { fill: none; stroke: var(--mute); stroke-width: 1.4; }
+#stackSvg .ahead { fill: var(--mute); }
+#stackSvg .plus circle { fill: var(--bg); stroke: var(--mute); stroke-width: 1.5; }
+#stackSvg .plus path { stroke: var(--ink); stroke-width: 1.5; }
+#stackSvg .plus.hl circle { stroke: var(--accent); stroke-width: 2.5; }
+#stackSvg .lane { fill: color-mix(in srgb, var(--ink) 18%, transparent); cursor: pointer; transition: fill .2s; }
+#stackSvg .lane.hl { fill: var(--accent); }
+#stackSvg .lane.on { fill: var(--neg); }
+#stackInfo { min-height: 3em; margin: 12px 0 0; }
+#archSvg .plus { cursor: pointer; outline: none; }
+#archSvg .plus.on circle { stroke: var(--accent); stroke-width: 2.5; fill: var(--accent-soft); }
+
+/* residual ablation */
+.duo { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 28px; background: var(--panel); border-radius: 12px; padding: clamp(16px, 2.6vw, 28px); font-family: var(--sans); }
+.duo svg { width: 100%; height: 280px; display: block; }
+.plabrow { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 8px; }
+.plabrow .plab { margin: 0; }
+.ctl.tight { margin: 0; gap: 6px; }
+.ctl.tight button { min-height: 34px; padding: 0 10px; font-size: 13px; }
+
 @media (max-width: 900px) {
   .stepgrid { grid-template-columns: minmax(0, 1fr); }
-  .archwrap, .headswrap, .poswrap { grid-template-columns: minmax(0, 1fr); }
+  .archwrap, .headswrap, .poswrap, .duo { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 760px) {
   .avg { grid-template-columns: minmax(0, 1fr); }

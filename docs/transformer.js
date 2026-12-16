@@ -54,9 +54,22 @@
       bestStep: fmt(evalSteps[bestI]),
       stepsPerEpoch: Math.round(nTrain / tokensPerStep),
       epochsBest: Math.round((evalSteps[bestI] * tokensPerStep) / nTrain),
+      blockParams: fmt(P.block),
       overTrain: G.overfit.train.toFixed(3),
       overVal: G.overfit.val.toFixed(3),
     };
+    const RSd = G.residual_study, RR = RSd.runs, PR = RSd.probes;
+    const ur = PR.res.init.update_ratio;
+    Object.assign(k, {
+      res1: RR["1-res"].val.toFixed(3),
+      nores1: RR["1-nores"].val.toFixed(3),
+      nores6: RR["6-nores"].val.toFixed(2),
+      spreadNoInit: PR.nores.init.spread.at(-1).toFixed(2),
+      spreadResInit: PR.res.init.spread.at(-1).toFixed(2),
+      initAttn: `${Math.min(...ur.map((r) => r[0])).toFixed(2)} to ${Math.max(...ur.map((r) => r[0])).toFixed(2)}`,
+      initMlpMax: ur[0][1].toFixed(1),
+      initMlpMin: ur.at(-1)[1].toFixed(1),
+    });
     document.querySelectorAll("[data-k]").forEach((el) => {
       if (k[el.dataset.k] !== undefined) el.textContent = k[el.dataset.k];
     });
@@ -90,6 +103,7 @@
       block: ["Transformer block, × 6", "(B, T, 384) → (B, T, 384)", P.block, `Attention then MLP, each added to the residual stream. Six blocks with separate weights hold ${fmt(P.block * L)} of the ${fmt(P.total)} parameters.`, "#block"],
       lnf: ["Final LayerNorm", "(B, T, 384) → (B, T, 384)", P.ln_f, "The residual stream is never normalised itself, so it is normalised once before the output layer.", "#block"],
       head: ["Output layer", "(B, T, 384) → (B, T, 65)", 0, "Logits for the 65 characters: the dot product of the final vector with each character's embedding. Its weights are the token embedding matrix, so it adds no parameters.", "#block"],
+      res: ["Residual connection", "(B, T, 384) + (B, T, 384)", 0, "Adds a sublayer's output to the stream it read from, instead of replacing the stream. There are two per block, twelve in all. The straight vertical line that bypasses each sublayer is the identity path.", "#residual"],
       soft: ["Softmax", "(B, T, 65)", 0, "Turns the logits at each position into a distribution over the next character. Training minimises the cross-entropy of the true next character.", "#results"],
     };
     let archSel = "attn";
@@ -99,7 +113,7 @@
         <text class="at" x="${x + w / 2}" y="${y + (sub ? h / 2 - 3 : h / 2 + 5)}">${esc(title)}</text>
         ${sub ? `<text class="as" x="${x + w / 2}" y="${y + h / 2 + 15}">${esc(sub)}</text>` : ""}</g>`;
     }
-    const plus = (x, y) => `<g class="plus"><circle cx="${x}" cy="${y}" r="10"/><path d="M${x - 5} ${y}h10M${x} ${y - 5}v10"/></g>`;
+    const plus = (x, y) => `<g class="plus ab${archSel === "res" ? " on" : ""}" data-id="res" tabindex="0" role="button" aria-label="Residual connection"><circle cx="${x}" cy="${y}" r="10"/><path d="M${x - 5} ${y}h10M${x} ${y - 5}v10"/></g>`;
     function drawArch() {
       const s = [];
       s.push(`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>`);
@@ -550,6 +564,189 @@
     $("lnSlider").addEventListener("input", drawLN);
     new ResizeObserver(drawLN).observe($("lnBefore"));
 
+    // ---------- figure 8: the network unrolled ----------
+    let stackMode = "residual", stackSel = null;
+    const modes = [
+      ["residual", "Residual connections"],
+      ["sequence", "Blocks in sequence"],
+      ["heads", "Heads in parallel"],
+    ];
+    $("stackModes").innerHTML = modes.map(([id, name]) => `<button type="button" data-m="${id}">${name}</button>`).join("");
+    $("stackModes").addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      stackMode = b.dataset.m;
+      stackSel = null;
+      drawStack();
+    });
+    const modeText = {
+      residual: "The highlighted line is the identity path: the stream passes every sublayer unchanged, and each ⊕ adds that sublayer's output to it. Twelve additions in all, two per block.",
+      sequence: "Each block reads the stream left by the block before it, so the six blocks run one after another, each with its own weights. Attention then MLP inside a block is sequential too.",
+      heads: "Inside each attention layer the six heads read the same input and run at the same time, each in its own 64-dimensional subspace; their outputs are concatenated. Select a head.",
+    };
+    function drawStack() {
+      document.querySelectorAll("#stackModes button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.m === stackMode)));
+      const y0 = 214, s = [];
+      s.push(`<defs><marker id="ah2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="9" markerHeight="9" markerUnits="userSpaceOnUse" orient="auto"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>`);
+      s.push(`<g class="sbox"><rect x="10" y="${y0 - 22}" width="78" height="44" rx="8"/><text class="at" x="49" y="${y0 - 2}">embed</text><text class="as" x="49" y="${y0 + 13}">tok + pos</text></g>`);
+      s.push(`<g class="sbox"><rect x="892" y="${y0 - 22}" width="78" height="44" rx="8"/><text class="at" x="931" y="${y0 - 2}">LN, head</text><text class="as" x="931" y="${y0 + 13}">→ logits</text></g>`);
+      s.push(`<path class="stream${stackMode === "residual" ? " hl" : ""}" d="M88 ${y0}H890" marker-end="url(#ah2)"/>`);
+      for (let b = 0; b < L; b++) {
+        const x0 = 104 + b * 130;
+        const seq = stackMode === "sequence";
+        s.push(`<rect class="bframe${seq ? " hl" : ""}" x="${x0}" y="22" width="118" height="${y0 + 26 - 22}" rx="10"/>`);
+        s.push(`<text class="as" x="${x0 + 59}" y="${y0 + 44}">block ${b + 1}</text>`);
+        if (seq && b < L - 1) s.push(`<text class="seqn" x="${x0 + 124}" y="40">→</text>`);
+        // attention with its heads
+        const ax = x0 + 8, aw = 56;
+        s.push(`<rect class="sub" x="${ax}" y="40" width="${aw}" height="128" rx="7"/><text class="as" x="${ax + aw / 2}" y="56">attn</text>`);
+        for (let h = 0; h < cfg.n_head; h++) {
+          const on = stackSel && stackSel[0] === b && stackSel[1] === h;
+          s.push(`<rect class="lane${stackMode === "heads" ? " hl" : ""}${on ? " on" : ""}" data-b="${b}" data-h="${h}" x="${ax + 5 + h * 8}" y="64" width="6" height="96" rx="2"><title>Block ${b + 1}, head ${h + 1}</title></rect>`);
+        }
+        // MLP
+        const mx = x0 + 72;
+        s.push(`<rect class="sub" x="${mx}" y="72" width="40" height="96" rx="7"/><text class="as" x="${mx + 20}" y="124">MLP</text>`);
+        // branches: off the stream, up into the sublayer, down to the plus
+        const res = stackMode === "residual" ? " hl" : "";
+        s.push(`<path class="br" d="M${ax + 14} ${y0}V170"/><path class="br" d="M${ax + 42} 170V${y0 - 9}" marker-end="url(#ah2)"/>`);
+        s.push(`<path class="br" d="M${mx + 8} ${y0}V170"/><path class="br" d="M${mx + 30} 170V${y0 - 9}" marker-end="url(#ah2)"/>`);
+        for (const px of [ax + 42, mx + 30]) s.push(`<g class="plus${res}"><circle cx="${px}" cy="${y0}" r="8"/><path d="M${px - 4} ${y0}h8M${px} ${y0 - 4}v8"/></g>`);
+      }
+      $("stackSvg").innerHTML = s.join("");
+      if (stackSel) {
+        const [b, h] = stackSel, st = G.head_stats[b][h];
+        $("stackInfo").textContent =
+          `Block ${b + 1}, head ${h + 1}: reads the same input as the other five heads of its layer. In the trained model, on validation text, it puts ` +
+          `${pct(st.prev)}% of its weight on the previous character and looks back ${st.distance.toFixed(1)} characters on average.`;
+      } else $("stackInfo").textContent = modeText[stackMode];
+    }
+    $("stackSvg").addEventListener("click", (e) => {
+      const lane = e.target.closest(".lane");
+      if (!lane) return;
+      stackMode = "heads";
+      stackSel = [+lane.dataset.b, +lane.dataset.h];
+      drawStack();
+    });
+    drawStack();
+
+    // ---------- figures 9 and 10: the residual ablation ----------
+    const RES = "var(--accent)", NORES = "var(--neg)";
+    const axisText = (x, y, t, anchor = "middle", op = 0.6) => `<text x="${x}" y="${y}" font-size="11" text-anchor="${anchor}" fill="currentColor" fill-opacity="${op}">${t}</text>`;
+    function legend(x, y) {
+      return `<rect x="${x}" y="${y - 9}" width="10" height="10" rx="2" fill="${RES}"/>${axisText(x + 15, y, "with residual connections", "start", 0.85)}` +
+        `<rect x="${x + 180}" y="${y - 9}" width="10" height="10" rx="2" fill="${NORES}"/>${axisText(x + 195, y, "without", "start", 0.85)}`;
+    }
+    function drawAblate() {
+      const svg = $("ablateBars");
+      const w = svg.clientWidth, h = svg.clientHeight;
+      if (!w) return;
+      const l = 40, r = 10, t = 26, b = 30, ymax = 4;
+      const Y = (v) => t + (1 - v / ymax) * (h - t - b);
+      let s = legend(l, 12);
+      for (let v = 0; v <= ymax; v += 1) s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.08"/>` + axisText(l - 6, Y(v) + 4, v.toFixed(1), "end");
+      const depths = [1, 2, 6], gw = (w - l - r) / depths.length, bw = Math.min(46, gw / 3.2);
+      depths.forEach((d, i) => {
+        const cx = l + gw * (i + 0.5);
+        [["res", RES, -1], ["nores", NORES, 1]].forEach(([key, col, side]) => {
+          const v = RR[`${d}-${key}`].val, x = cx + side * (bw / 2 + 2) - bw / 2;
+          s += `<rect x="${x}" y="${Y(v)}" width="${bw}" height="${Y(0) - Y(v)}" rx="3" fill="${col}"><title>${d} block${d > 1 ? "s" : ""}, ${key === "res" ? "with" : "without"} residual connections: ${v.toFixed(3)}</title></rect>`;
+          s += `<text x="${x + bw / 2}" y="${Y(v) - 5}" font-size="11" text-anchor="middle" fill="currentColor">${v.toFixed(2)}</text>`;
+        });
+        s += axisText(cx, h - 10, `${d} block${d > 1 ? "s" : ""}`, "middle", 0.8);
+      });
+      for (const [v, name] of [[D.baselines.unigram_val, "unigram"], [D.learned.val_loss, "bigram"]])
+        s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.4" stroke-dasharray="4 4"/>` + axisText(l + 4, Y(v) - 4, name, "start", 0.6);
+      svg.innerHTML = s;
+    }
+    function drawAblateCurve() {
+      const svg = $("ablateCurve");
+      const w = svg.clientWidth, h = svg.clientHeight;
+      if (!w) return;
+      const runA = runs[RR["6-res"].run], runB = runs[RR["6-nores"].run];
+      if (!runA || !runB) return;
+      const l = 40, r = 22, t = 26, b = 30, ymin = 1, ymax = 4.5, xmax = Math.max(...runA.eval.step);
+      const X = (v) => l + (v / xmax) * (w - l - r), Y = (v) => t + (1 - (v - ymin) / (ymax - ymin)) * (h - t - b);
+      let s = legend(l, 12);
+      for (let v = 1; v <= 4.5; v += 0.5) s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.08"/>` + axisText(l - 6, Y(v) + 4, v.toFixed(1), "end");
+      for (let v = 0; v <= xmax; v += 500) s += axisText(X(v), h - 10, fmt(v));
+      for (const [v, name] of [[D.baselines.unigram_val, "unigram"], [D.learned.val_loss, "bigram"]])
+        s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.4" stroke-dasharray="4 4"/>` + axisText(w - r, Y(v) - 4, name, "end", 0.6);
+      for (const [run, col] of [[runA, RES], [runB, NORES]]) {
+        s += `<polyline fill="none" stroke="${col}" stroke-width="2.5" points="${run.eval.step.map((x, i) => `${X(x).toFixed(1)},${Y(run.eval.val_loss[i]).toFixed(1)}`).join(" ")}"/>`;
+        run.eval.step.forEach((x, i) => (s += `<circle cx="${X(x)}" cy="${Y(run.eval.val_loss[i])}" r="3" fill="${col}"/>`));
+      }
+      svg.innerHTML = s;
+    }
+    let gradMode = "init";
+    $("gradModes").innerHTML = [["init", "At initialisation"], ["trained", "After training"]]
+      .map(([id, name]) => `<button type="button" data-g="${id}">${name}</button>`)
+      .join("");
+    $("gradModes").addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      gradMode = b.dataset.g;
+      drawGrad();
+    });
+    function drawSpread() {
+      const svg = $("spreadChart");
+      const w = svg.clientWidth, h = svg.clientHeight;
+      if (!w) return;
+      const l = 40, r = 10, t = 26, b = 30;
+      const X = (i) => l + (i / (L - 1)) * (w - l - r - 70), Y = (v) => t + (1 - v) * (h - t - b);
+      let s = legend(l, 12);
+      for (let v = 0; v <= 1.001; v += 0.25) s += `<line x1="${l}" x2="${w - r - 70}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.08"/>` + axisText(l - 6, Y(v) + 4, v.toFixed(2), "end");
+      for (let i = 0; i < L; i++) s += axisText(X(i), h - 10, w < 520 ? `${i + 1}` : `block ${i + 1}`);
+      if (w < 520) s += axisText(w - r, h - 10, "block", "end", 0.5);
+      const series = [
+        [PR.res.init.spread, RES, "6 3", "init"],
+        [PR.res.trained.spread, RES, "", "trained"],
+        [PR.nores.init.spread, NORES, "6 3", "init"],
+        [PR.nores.trained.spread, NORES, "", "trained"],
+      ];
+      for (const [v, col, dash, name] of series) {
+        s += `<polyline fill="none" stroke="${col}" stroke-width="2.2" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${v.map((y, i) => `${X(i).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
+        v.forEach((y, i) => (s += `<circle cx="${X(i)}" cy="${Y(y)}" r="2.6" fill="${col}"/>`));
+        s += `<text x="${X(L - 1) + 8}" y="${Y(v.at(-1)) + 4}" font-size="11" fill="${col}">${name}</text>`;
+      }
+      svg.innerHTML = s;
+    }
+    function drawGrad() {
+      document.querySelectorAll("#gradModes button").forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.g === gradMode)));
+      const svg = $("gradChart");
+      const w = svg.clientWidth, h = svg.clientHeight;
+      if (!w) return;
+      const a = PR.res[gradMode].grad, z = PR.nores[gradMode].grad;
+      const max = Math.max(...a, ...z) * 1.15;
+      const l = 40, r = 10, t = 26, b = 30;
+      const Y = (v) => t + (1 - v / max) * (h - t - b);
+      let s = legend(l, 12);
+      const raw = max / 4, mag = 10 ** Math.floor(Math.log10(raw));
+      const stepV = [1, 2, 5, 10].map((m) => m * mag).find((v) => v >= raw);
+      for (let v = 0; v <= max; v += stepV)
+        s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.08"/>` + axisText(l - 6, Y(v) + 4, stepV < 1 ? v.toFixed(1) : v.toFixed(0), "end");
+      const gw = (w - l - r) / L, bw = Math.min(16, gw / 3);
+      for (let i = 0; i < L; i++) {
+        const cx = l + gw * (i + 0.5);
+        [[a[i], RES, -1], [z[i], NORES, 1]].forEach(([v, col, side]) => {
+          const x = cx + side * (bw / 2 + 1) - bw / 2;
+          s += `<rect x="${x}" y="${Y(v)}" width="${bw}" height="${Math.max(0, Y(0) - Y(v))}" rx="2" fill="${col}"><title>${v.toPrecision(3)}</title></rect>`;
+          if (v < max * 0.01) s += `<text x="${x + bw / 2}" y="${Y(0) - 4}" font-size="10" text-anchor="middle" fill="${col}">${v === 0 ? "0" : "≈0"}</text>`;
+        });
+        s += axisText(cx, h - 10, w < 520 ? `${i + 1}` : `block ${i + 1}`);
+      }
+      if (w < 520) s += axisText(w - r, h - 10, "block", "end", 0.5);
+      svg.innerHTML = s;
+    }
+    const ablObs = new ResizeObserver(() => {
+      drawAblate();
+      drawAblateCurve();
+      drawSpread();
+      drawGrad();
+    });
+    ablObs.observe($("ablateBars"));
+    ablObs.observe($("spreadChart"));
+
     // ---------- hyperparameters ----------
     const c = gptRun.config;
     const hp = [
@@ -636,7 +833,7 @@
     });
   }
 
-  Promise.all(["data/gpt.json", "data/runs.json", "data/shakespeare.json"].map((u) => fetch(u).then((r) => r.json())))
+  Promise.all(["data/transformer.json", "data/runs.json", "data/shakespeare.json"].map((u) => fetch(u).then((r) => r.json())))
     .then(([G, R, D]) => start(G, R, D))
     .catch(loadFailed);
 }
