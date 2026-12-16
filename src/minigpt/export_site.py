@@ -18,7 +18,17 @@ from datetime import date
 from pathlib import Path
 
 from minigpt.analysis import shakespeare_report
-from minigpt.gpt_analysis import gpt_report, overfit_report
+from minigpt.gpt_analysis import gpt_report, overfit_report, residual_study
+
+# Runs of the residual-connection ablation, by depth and with or without skip connections.
+RESIDUAL_RUNS = {
+    "1-res": "shakespeare-gpt-2k-L1-s0",
+    "1-nores": "shakespeare-gpt-2k-L1-nores-s0",
+    "2-res": "shakespeare-gpt-2k-L2-s0",
+    "2-nores": "shakespeare-gpt-2k-L2-nores-s0",
+    "6-res": "shakespeare-gpt-2k-s0",
+    "6-nores": "shakespeare-gpt-2k-nores-s0",
+}
 
 # Config keys worth showing on the site; everything else (paths, device) stays private.
 PUBLIC_CONFIG = [
@@ -41,6 +51,7 @@ PUBLIC_CONFIG = [
     "n_head",
     "n_embd",
     "dropout",
+    "residual",
     "seed",
     "n_train_tokens",
     "git_commit",
@@ -125,7 +136,8 @@ def main() -> None:
         overfit_ckpt = Path(args.runs_dir) / args.overfit_run / "model.pt"
         if overfit_ckpt.exists():
             gpt["overfit"] = {"run": args.overfit_run, **overfit_report(overfit_ckpt)}
-        gpt_path = out.parent / "gpt.json"
+        gpt["residual_study"] = residual_study(RESIDUAL_RUNS, Path(args.runs_dir))
+        gpt_path = out.parent / "transformer.json"
         gpt_path.write_text(json.dumps(gpt, separators=(",", ":")))
         print(f"wrote {gpt_path}: full-split loss {gpt['loss']}")
 

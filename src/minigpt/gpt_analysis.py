@@ -38,6 +38,7 @@ def load_gpt(checkpoint: Path, device: str = "cpu") -> tuple[GPT, CharTokenizer]
         n_head=c["n_head"],
         n_embd=c["n_embd"],
         dropout=0.0,
+        residual=c.get("residual", True),
     )
     model = GPT(config).to(device)
     model.load_state_dict(ckpt["model"])
@@ -274,3 +275,101 @@ def overfit_report(
         "train": round(full_split_loss(model, train, device), 4),
         "val": round(full_split_loss(model, val, device), 4),
     }
+
+
+def _position_spread(model: GPT, idx: torch.Tensor) -> list[float]:
+    """How different the positions of a window stay after each block.
+
+    Ratio of the spread around the window's mean vector to the size of the vectors:
+    1 means positions are as different as they are large, 0 means they are all identical.
+    """
+    T = idx.shape[1]
+    h = model.tok_emb(idx) + model.pos_emb(torch.arange(T, device=idx.device))
+    out = []
+    for block in model.blocks:
+        h = block(h)
+        spread = (h - h.mean(1, keepdim=True)).norm(dim=-1).mean() / h.norm(dim=-1).mean()
+        out.append(round(spread.item(), 4))
+    return out
+
+
+@torch.no_grad()
+def _update_ratios(model: GPT, idx: torch.Tensor) -> list[list[float]]:
+    """Per block, the RMS of what attention and the MLP add, relative to the stream they add to."""
+    T = idx.shape[1]
+    h = model.tok_emb(idx) + model.pos_emb(torch.arange(T, device=idx.device))
+
+    def rms(t):
+        return t.pow(2).mean().sqrt().item()
+
+    out = []
+    for block in model.blocks:
+        a = block.attn(block.ln1(h))
+        ra = rms(a) / rms(h)
+        h = h + a
+        m = block.mlp(block.ln2(h))
+        out.append([round(ra, 3), round(rms(m) / rms(h), 3)])
+        h = h + m
+    return out
+
+
+def _block_grad_norms(model: GPT, x: torch.Tensor, y: torch.Tensor) -> list[float]:
+    model.zero_grad(set_to_none=True)
+    _, loss = model(x, y)
+    loss.backward()
+    norms = []
+    for block in model.blocks:
+        sq = sum(p.grad.pow(2).sum() for p in block.parameters() if p.grad is not None)
+        norms.append(round(float(sq) ** 0.5, 5))
+    model.zero_grad(set_to_none=True)
+    return norms
+
+
+def residual_study(
+    runs: dict[str, str], runs_dir: Path, data_dir: str | Path = "data", device: str | None = None
+) -> dict:
+    """The same GPT trained with and without residual connections, at several depths.
+
+    `runs` maps a label such as "6-res" or "6-nores" to a run name. For the 6-layer pair, it
+    also measures position spread and per-block gradient norms at initialisation and after
+    training, on one fixed batch of validation windows.
+    """
+    device = device or ("cuda" if torch.cuda.is_available() else "cpu")
+    train, val, tok = load_shakespeare(data_dir)
+    out: dict = {"runs": {}}
+    for label, name in runs.items():
+        ckpt = Path(runs_dir) / name / "model.pt"
+        if not ckpt.exists():
+            continue
+        model, _ = load_gpt(ckpt, device)
+        out["runs"][label] = {
+            "run": name,
+            "n_layer": model.config.n_layer,
+            "residual": model.config.residual,
+            "train": round(full_split_loss(model, train, device), 4),
+            "val": round(full_split_loss(model, val, device), 4),
+        }
+
+    g = torch.Generator().manual_seed(0)
+    starts = torch.randint(len(val) - 257, (16,), generator=g)
+    x = torch.stack([val[s : s + 256] for s in starts]).to(device)
+    y = torch.stack([val[s + 1 : s + 257] for s in starts]).to(device)
+    probes = {}
+    for res in (True, False):
+        key = "res" if res else "nores"
+        torch.manual_seed(0)
+        fresh = GPT(GPTConfig(vocab_size=tok.vocab_size, residual=res, dropout=0.0))
+        fresh = fresh.to(device).eval()
+        with torch.no_grad():
+            init_spread = _position_spread(fresh, x)
+        probes[key] = {"init": {"spread": init_spread, "grad": _block_grad_norms(fresh, x, y)}}
+        if res:
+            probes[key]["init"]["update_ratio"] = _update_ratios(fresh, x)
+        label = f"6-{key}"
+        if label in out["runs"]:
+            model, _ = load_gpt(Path(runs_dir) / runs[label] / "model.pt", device)
+            with torch.no_grad():
+                spread = _position_spread(model, x)
+            probes[key]["trained"] = {"spread": spread, "grad": _block_grad_norms(model, x, y)}
+    out["probes"] = probes
+    return out
