@@ -375,18 +375,24 @@
   <figure class="wide" id="fig-ablate">
     <div class="duo">
       <div><p class="plab">Validation loss after 2,000 steps</p><svg id="ablateBars" aria-label="Validation loss with and without residual connections at 1, 2 and 6 blocks"></svg></div>
-      <div><p class="plab">Six blocks, during training</p><svg id="ablateCurve" aria-label="Validation loss during training with and without residual connections"></svg></div>
+      <div><div class="plabrow"><p class="plab">During training</p><div class="ctl tight" id="depthModes" role="group" aria-label="Number of blocks"></div></div><svg id="ablateCurve" aria-label="Validation loss during training with and without residual connections"></svg></div>
     </div>
-    <figcaption><b>Figure 9.</b> The same model with residual connections (blue) and without (orange). Losses on the
-      left are exact, over the full validation split; the curves on the right are the estimates logged during training.
-      Dashed lines mark the unigram and bigram baselines from Part 1.</figcaption>
+    <figcaption><b>Figure 9.</b> The same model with residual connections (blue) and without (orange), two seeds
+      each. Left: exact validation loss over the full split; bars are the mean of the two seeds and the dots the
+      seeds themselves (a faded bar means the seeds disagree, and the label then gives both). Right: the estimates
+      logged during training, for the depth you choose. Grey dashed lines mark the unigram and bigram baselines from
+      Part 1.</figcaption>
   </figure>
 
-  <p>With one block, removing the skips costs little (<span data-k="nores1">1.657</span> against
-    <span data-k="res1">1.612</span>). With two or six blocks, the model without them never gets past
-    <span data-k="nores6">3.36</span>, which is the unigram loss: it learns how often each character occurs and nothing
-    about context. In shorter runs we also tried lower learning rates (3e-4 and 1e-4) without skips, and they stalled at
-    the same value. With skips, every extra block helps.</p>
+  <p>With one block, removing the skips costs little (<span data-k="nores1">1.662</span> against
+    <span data-k="res1">1.610</span>, averaged over two seeds). With six blocks, the model without them never gets past
+    <span data-k="nores6">3.36</span> in either seed, which is the unigram loss: it learns how often each character
+    occurs and nothing about context. Two blocks sit in between, and the outcome depends on the seed. Seed 0 stays at
+    the unigram loss for all 2,000 steps and ends at <span data-k="nores2s0">3.36</span>. Seed 1 sits there for 500
+    steps, then escapes and ends at <span data-k="nores2s1">2.55</span>: about the bigram's level, and far from the
+    <span data-k="res2">1.52</span> of the same model with skips. In shorter runs we also tried lower learning rates
+    (3e-4 and 1e-4) at six blocks without skips, and they stalled at the same value. With skips, the two seeds agree
+    to within <span data-k="seedGap">0.007</span> at every depth, and every extra block helps.</p>
 
   <figure class="wide" id="fig-collapse">
     <div class="duo">
@@ -397,7 +403,7 @@
         <svg id="gradChart" aria-label="Gradient norm of each block's parameters"></svg>
       </div>
     </div>
-    <figcaption><b>Figure 10.</b> Inside the six-block models, on 16 fixed validation windows. Left: the spread of
+    <figcaption><b>Figure 10.</b> Inside the six-block models (seed 0), on 16 fixed validation windows. Left: the spread of
       the vectors around their mean across the window's positions, relative to their size, after each block (1 means
       the positions are as different as they are large, 0 that they are all the same vector). Right: the norm of the
       gradient of the loss with respect to each block's parameters.</figcaption>
@@ -523,8 +529,8 @@
   <h2 id="limits">Limits</h2>
   <p>We chose the 2,000-step schedule after seeing the validation curve of the 5,000-step run, so the validation split
     was used to make a choice, and its loss is slightly optimistic as an estimate of unseen text. Tiny Shakespeare has
-    no separate test split; the next part moves to a much larger dataset where this does not arise. Every result here
-    is one seed. The model reads characters, which makes sequences long and limits the context to 256 characters, a few
+    no separate test split to check it against. The residual ablation uses two seeds; every other result here is one seed, and the two-block run
+    without skips, where the seeds landed 0.8 nats apart, shows why more seeds matter. The model reads characters, which makes sequences long and limits the context to 256 characters, a few
     lines of verse.</p>
 
   <h3>How the code is checked</h3>
@@ -546,7 +552,8 @@
 cd minigpt-research && uv sync
 uv run python -m minigpt.train --model gpt --run-name shakespeare-gpt-s0
 bash scripts/residual_ablation.sh   # 2,000-step runs at 1, 2 and 6 blocks, with and without skips; add --wandb to log them
-uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0 shakespeare-gpt-2k-s0 shakespeare-gpt-2k-nores-s0
+SEED=1 bash scripts/residual_ablation.sh
+uv run python -m minigpt.export_site --only shakespeare-bigram-s0 shakespeare-gpt-s0
 uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 
   <h2 class="refh">References</h2>

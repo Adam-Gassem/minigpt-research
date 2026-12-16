@@ -83,8 +83,8 @@
     dividing by <span class="m">$\ln 2$</span> gives bits. A model that knows nothing spreads its probability evenly
     over the <span class="m">$V$</span> possible symbols and pays <span class="m">$\ln V$</span> on every prediction.
     Every useful model has to beat that number.</p>
-  <p>Later models will use different tokenizers, so we also report <em>bits per byte</em>: the total loss in bits
-    divided by the number of bytes of text. It doesn't depend on how the text was split into tokens. Tiny
+  <p>A loss per token depends on how the text is split into tokens, so we also report <em>bits per byte</em>: the total loss in bits
+    divided by the number of bytes of text. It doesn't depend on the tokenizer, so it compares models that split text differently. Tiny
     Shakespeare is pure ASCII, so here one character is one byte, and bits per byte is simply the loss divided by
     <span class="m">$\ln 2$</span>.</p>
 
@@ -112,7 +112,7 @@
     <span data-k="vocab">65</span> symbols.</p>
   <p>Character-level tokens keep the vocabulary tiny and the code obvious, which is what we want while checking
     correctness. The cost is length: a sentence becomes one token per character, so a model needs a longer context to
-    see the same amount of text. Later parts switch to GPT-2's byte-pair encoding for exactly this reason.</p>
+    see the same amount of text. Larger models use subword tokenizers, such as GPT-2's byte-pair encoding, for exactly this reason.</p>
   <figure id="fig-vocab">
     <div class="vocab" id="vocab"></div>
     <label class="enc" for="encIn">Type text to encode it

@@ -64,6 +64,13 @@
       res1: RR["1-res"].val.toFixed(3),
       nores1: RR["1-nores"].val.toFixed(3),
       nores6: RR["6-nores"].val.toFixed(2),
+      res2: RR["2-res"].val.toFixed(2),
+      nores2s0: RR["2-nores"].seeds[0].val.toFixed(2),
+      nores2s1: RR["2-nores"].seeds[1]?.val.toFixed(2),
+      seedGap: Math.max(...["1-res", "2-res", "6-res"].map((key) => {
+        const v = RR[key].seeds.map((r) => r.val);
+        return Math.max(...v) - Math.min(...v);
+      })).toFixed(3),
       spreadNoInit: PR.nores.init.spread.at(-1).toFixed(2),
       spreadResInit: PR.res.init.spread.at(-1).toFixed(2),
       initAttn: `${Math.min(...ur.map((r) => r[0])).toFixed(2)} to ${Math.max(...ur.map((r) => r[0])).toFixed(2)}`,
@@ -654,9 +661,13 @@
       depths.forEach((d, i) => {
         const cx = l + gw * (i + 0.5);
         [["res", RES, -1], ["nores", NORES, 1]].forEach(([key, col, side]) => {
-          const v = RR[`${d}-${key}`].val, x = cx + side * (bw / 2 + 2) - bw / 2;
-          s += `<rect x="${x}" y="${Y(v)}" width="${bw}" height="${Y(0) - Y(v)}" rx="3" fill="${col}"><title>${d} block${d > 1 ? "s" : ""}, ${key === "res" ? "with" : "without"} residual connections: ${v.toFixed(3)}</title></rect>`;
-          s += `<text x="${x + bw / 2}" y="${Y(v) - 5}" font-size="11" text-anchor="middle" fill="currentColor">${v.toFixed(2)}</text>`;
+          const cell = RR[`${d}-${key}`], v = cell.val, x = cx + side * (bw / 2 + 2) - bw / 2;
+          const vals = cell.seeds.map((r) => r.val), spread = Math.max(...vals) - Math.min(...vals);
+          const title = `${d} block${d > 1 ? "s" : ""}, ${key === "res" ? "with" : "without"} residual connections: ` + cell.seeds.map((r) => `seed ${r.seed} ${r.val.toFixed(3)}`).join(", ");
+          s += `<rect x="${x}" y="${Y(v)}" width="${bw}" height="${Y(0) - Y(v)}" rx="3" fill="${col}" fill-opacity="${spread > 0.05 ? 0.45 : 1}"><title>${title}</title></rect>`;
+          cell.seeds.forEach((r, j) => (s += `<circle cx="${x + bw / 2 + (cell.seeds.length > 1 ? (j - 0.5) * 10 : 0)}" cy="${Y(r.val)}" r="3.6" fill="var(--bg)" stroke="currentColor" stroke-width="1.5"><title>seed ${r.seed}: ${r.val.toFixed(3)}</title></circle>`));
+          const label = spread > 0.05 ? vals.map((u) => u.toFixed(2)).join(" / ") : v.toFixed(2);
+          s += `<text x="${x + bw / 2}" y="${Y(Math.max(...vals)) - 8}" font-size="11" text-anchor="middle" fill="currentColor">${label}</text>`;
         });
         s += axisText(cx, h - 10, `${d} block${d > 1 ? "s" : ""}`, "middle", 0.8);
       });
@@ -664,23 +675,35 @@
         s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.4" stroke-dasharray="4 4"/>` + axisText(l + 4, Y(v) - 4, name, "start", 0.6);
       svg.innerHTML = s;
     }
+    let curveDepth = 2;
+    $("depthModes").innerHTML = [1, 2, 6].map((d) => `<button type="button" data-d="${d}">${d} block${d > 1 ? "s" : ""}</button>`).join("");
+    $("depthModes").addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (!b) return;
+      curveDepth = +b.dataset.d;
+      drawAblateCurve();
+    });
     function drawAblateCurve() {
+      document.querySelectorAll("#depthModes button").forEach((b) => b.setAttribute("aria-pressed", String(+b.dataset.d === curveDepth)));
       const svg = $("ablateCurve");
       const w = svg.clientWidth, h = svg.clientHeight;
       if (!w) return;
-      const runA = runs[RR["6-res"].run], runB = runs[RR["6-nores"].run];
-      if (!runA || !runB) return;
-      const l = 40, r = 22, t = 26, b = 30, ymin = 1, ymax = 4.5, xmax = Math.max(...runA.eval.step);
+      const series = ["res", "nores"].flatMap((key) =>
+        RR[`${curveDepth}-${key}`].seeds.map((r, j) => [runs[r.run], key === "res" ? RES : NORES, j ? "5 4" : "", r.seed]).filter((x) => x[0])
+      );
+      if (!series.length) return;
+      const l = 40, r = 22, t = 26, b = 30, ymin = 1, ymax = 4.5, xmax = Math.max(...series[0][0].eval.step);
       const X = (v) => l + (v / xmax) * (w - l - r), Y = (v) => t + (1 - (v - ymin) / (ymax - ymin)) * (h - t - b);
       let s = legend(l, 12);
       for (let v = 1; v <= 4.5; v += 0.5) s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.08"/>` + axisText(l - 6, Y(v) + 4, v.toFixed(1), "end");
       for (let v = 0; v <= xmax; v += 500) s += axisText(X(v), h - 10, fmt(v));
       for (const [v, name] of [[D.baselines.unigram_val, "unigram"], [D.learned.val_loss, "bigram"]])
         s += `<line x1="${l}" x2="${w - r}" y1="${Y(v)}" y2="${Y(v)}" stroke="currentColor" stroke-opacity="0.4" stroke-dasharray="4 4"/>` + axisText(w - r, Y(v) - 4, name, "end", 0.6);
-      for (const [run, col] of [[runA, RES], [runB, NORES]]) {
-        s += `<polyline fill="none" stroke="${col}" stroke-width="2.5" points="${run.eval.step.map((x, i) => `${X(x).toFixed(1)},${Y(run.eval.val_loss[i]).toFixed(1)}`).join(" ")}"/>`;
-        run.eval.step.forEach((x, i) => (s += `<circle cx="${X(x)}" cy="${Y(run.eval.val_loss[i])}" r="3" fill="${col}"/>`));
+      for (const [run, col, dash, seed] of series) {
+        s += `<polyline fill="none" stroke="${col}" stroke-width="2.2" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${run.eval.step.map((x, i) => `${X(x).toFixed(1)},${Y(run.eval.val_loss[i]).toFixed(1)}`).join(" ")}"><title>seed ${seed}</title></polyline>`;
+        run.eval.step.forEach((x, i) => (s += `<circle cx="${X(x)}" cy="${Y(run.eval.val_loss[i])}" r="2.6" fill="${col}"/>`));
       }
+      s += axisText(w - r, t + 14, "solid: seed 0 · dashed: seed 1", "end", 0.6);
       svg.innerHTML = s;
     }
     let gradMode = "init";
