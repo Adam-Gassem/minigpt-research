@@ -41,6 +41,7 @@ class RunLogger:
         wandb_project: str = "minigpt",
         run_name: str | None = None,
         tags: list[str] | None = None,
+        group: str | None = None,
     ) -> None:
         self.run_dir = run_dir
         run_dir.mkdir(parents=True, exist_ok=True)
@@ -59,6 +60,7 @@ class RunLogger:
                 name=run_name,
                 config=config,
                 tags=tags,
+                group=group,
                 dir=str(run_dir),
             )
 

@@ -190,6 +190,9 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 #archSvg .at { font-size: 16px; font-weight: 600; fill: var(--ink); text-anchor: middle; }
 #archSvg .as { font-size: 13px; fill: var(--mute); text-anchor: middle; font-family: var(--mono); }
 #archSvg .al { fill: none; stroke: var(--mute); stroke-width: 1.5; }
+#archSvg .skip { fill: none; stroke: var(--accent); stroke-width: 2.5; }
+#archSvg .junction { fill: var(--accent); }
+#archSvg .as.en { text-anchor: end; fill: var(--accent); font-size: 12px; }
 #archSvg .as.st { text-anchor: start; }
 #archSvg .ahead { fill: var(--mute); }
 #archSvg .tie { fill: none; stroke: var(--accent); stroke-width: 1.5; stroke-dasharray: 4 4; }

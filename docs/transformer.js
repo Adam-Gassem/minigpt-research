@@ -116,15 +116,20 @@
     const plus = (x, y) => `<g class="plus ab${archSel === "res" ? " on" : ""}" data-id="res" tabindex="0" role="button" aria-label="Residual connection"><circle cx="${x}" cy="${y}" r="10"/><path d="M${x - 5} ${y}h10M${x} ${y - 5}v10"/></g>`;
     function drawArch() {
       const s = [];
-      s.push(`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>`);
+      s.push(`<defs><marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="10" markerHeight="10" markerUnits="userSpaceOnUse" orient="auto-start-reverse"><path d="M0 0L10 5L0 10z" class="ahead"/></marker></defs>`);
       s.push(`<g class="blockframe${archSel === "block" ? " on" : ""}" data-id="block" tabindex="0" role="button" aria-label="Transformer block"><rect x="16" y="150" width="568" height="302" rx="14"/><text class="at" x="568" y="176" text-anchor="end">Block × 6</text></g>`);
       s.push(`<text class="as" x="150" y="20">character ids  (B, T)</text>`);
+      // [path, class]: "al" are ordinary connections, "skip" is the residual stream itself, which runs
+      // straight past each sublayer to the ⊕ where the sublayer's output is added back
       const lines = [
-        "M150 28V44", "M150 96V114", "M445 96V126H162", "M150 138V188", "M150 200H328", "M445 215V227",
-        "M445 285V300H162", "M150 312V323", "M150 335H328", "M445 350V362", "M445 420V434H162", "M150 446V474",
-        "M150 508V526", "M150 578V596", "M150 630V650",
+        ["M150 28V44", "al"], ["M150 96V114", "al"], ["M445 96V126H162", "al"],
+        ["M150 138V288", "skip"], ["M150 200H328", "al"], ["M445 215V227", "al"], ["M445 285V300H162", "al"],
+        ["M150 312V422", "skip"], ["M150 335H328", "al"], ["M445 350V362", "al"], ["M445 420V434H162", "al"],
+        ["M150 446V474", "skip"], ["M150 508V526", "al"], ["M150 578V596", "al"], ["M150 630V650", "al"],
       ];
-      lines.forEach((d, i) => s.push(`<path class="al" d="${d}"${[0, 2, 4, 5, 6, 8, 9, 10, 12, 13, 14].includes(i) ? ' marker-end="url(#ah)"' : ""}/>`));
+      lines.forEach(([d, cls]) => s.push(`<path class="${cls}" d="${d}" marker-end="url(#ah)"/>`));
+      for (const y of [200, 335]) s.push(`<circle class="junction" cx="150" cy="${y}" r="4"/>`);
+      for (const y of [252, 386]) s.push(`<text class="as en" x="140" y="${y}">residual</text><text class="as en" x="140" y="${y + 16}">connection</text>`);
       s.push(`<path class="tie" d="M48 553H32V71H48"/>`);
       s.push(`<text class="as st" x="162" y="143">residual stream (B, T, 384)</text>`);
       s.push(box("tok", 50, 46, 200, 50, "Token embedding", "65 × 384"));

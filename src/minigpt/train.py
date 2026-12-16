@@ -63,6 +63,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--runs-dir", default="runs")
     p.add_argument("--wandb", action="store_true", help="also log to Weights & Biases")
     p.add_argument("--wandb-project", default="minigpt")
+    p.add_argument("--wandb-group", default=None, help="wandb group, e.g. one per experiment")
     args = p.parse_args()
     for key, value in MODEL_DEFAULTS[args.model].items():
         if getattr(args, key) is None:
@@ -70,6 +71,14 @@ def parse_args() -> argparse.Namespace:
     if args.run_name is None:
         args.run_name = f"{args.dataset}-{args.model}-s{args.seed}-{datetime.now():%Y%m%d-%H%M%S}"
     return args
+
+
+def run_tags(args) -> list[str]:
+    """wandb tags for filtering: dataset and model, plus depth and residual for the GPT."""
+    tags = [args.dataset, args.model]
+    if args.model == "gpt":
+        tags += [f"L{args.n_layer}", "residual" if args.residual else "no-residual"]
+    return tags
 
 
 def build_model(args, vocab_size: int) -> torch.nn.Module:
@@ -175,9 +184,10 @@ def main() -> None:
             "n_params": n_params,
             **git_info(),
         },
-        tags=[args.dataset, args.model],
+        tags=run_tags(args),
         use_wandb=args.wandb,
         wandb_project=args.wandb_project,
+        group=args.wandb_group,
         run_name=args.run_name,
     )
     optimizer = make_optimizer(model, args)
