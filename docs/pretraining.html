@@ -1,0 +1,534 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Scaling up: web text, a modern baseline and the learning rate</title>
+<meta name="description" content="Part three of building a GPT from scratch: FineWeb and byte-pair encoding, exact bits per byte, rotary embeddings, RMSNorm and SwiGLU, how the learning rate is chosen, and what scaling laws say about a 50M-parameter model.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="transformer.html">Transformer</a>
+      <a href="pretraining.html" aria-current="page">Scaling up</a>
+      <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#data">FineWeb</a></li>
+    <li><a href="#tokens">Byte-pair encoding</a></li>
+    <li><a href="#bpb">Bits per byte</a></li>
+    <li><a href="#loader">Feeding the model</a></li>
+    <li><a href="#model">The model</a></li>
+    <li><a href="#rope">Rotary positions</a></li>
+    <li><a href="#norm-mlp">RMSNorm and SwiGLU</a></li>
+    <li><a href="#compute">Compute</a></li>
+    <li><a href="#lr">The learning rate</a></li>
+    <li><a href="#schedule">Warmup and decay</a></li>
+    <li><a href="#labs">How labs choose it</a></li>
+    <li><a href="#scaling">Scaling laws</a></li>
+    <li><a href="#hyper">Laws for the learning rate</a></li>
+    <li><a href="#sweep">Our sweep</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 3</p>
+    <h1>Scaling up: web text, a modern baseline and the learning rate</h1>
+    <p class="sub">Tiny Shakespeare trains in a minute and teaches little about real language models. Here we move to a
+      billion tokens of web text, build the research harness every later experiment runs on, and work out how to
+      choose the one hyperparameter that matters most.</p>
+    <p class="byline">Adam Gassem · December 30, 2026 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <section class="summary">
+    <p>The model grows from <span data-k="oldParams">10.8M</span> to <span data-k="totalM">51.5M</span> parameters
+      and from 65 characters to a vocabulary of <span data-k="vocab">50,257</span> subword tokens. Every run reads
+      the same FineWeb text, a token is never seen twice, and every run is scored on the same
+      <span data-k="valTokensM">10.5M</span> validation tokens in <em>bits per byte</em>, a unit that stays comparable
+      when the tokenizer changes. The model's components can be switched one at a time from GPT-2's choices to
+      today's: rotary positions, RMSNorm and SwiGLU. Before comparing them we need a learning rate, and the second half
+      of this part explains how labs choose one, and what published scaling laws predict for a model this size.</p>
+  </section>
+
+  <h2 id="data">FineWeb</h2>
+  <p>FineWeb is a 15-trillion-token English web corpus built by Hugging Face from 96 Common Crawl snapshots. The
+    pipeline extracts the main text of each page, drops pages that fail language, quality and repetition filters, and
+    removes near-duplicates. It is the kind of data current models are pretrained on, unlike a single play.</p>
+  <p>We use the first ten 100M-token shards of its 10-billion-token sample, already tokenized with GPT-2's tokenizer
+    (the files published with modded-nanogpt), plus a separate validation shard. One billion training tokens is more
+    than any run here reads, so no text repeats within a run. The validation set is always the first
+    <span data-k="valTokens">10,485,760</span> tokens of the validation shard: <span data-k="docs">14,997</span>
+    documents of every kind, from forum posts and news to product pages.</p>
+
+  <h2 id="tokens">Byte-pair encoding</h2>
+  <p>A character vocabulary makes every sequence long: our 1,024-token context would hold about two paragraphs of
+    characters. A word vocabulary is short but can't spell a word it has never seen. Byte-pair encoding (BPE) sits
+    in between. It starts from the 256 possible bytes, so any text can be written, then repeatedly finds the most
+    frequent adjacent pair in a training corpus and merges it into a new token. GPT-2 learned 50,000 merges, which
+    with the 256 bytes and one end-of-text marker gives <span data-k="vocab">50,257</span> tokens. Frequent words
+    become one token (often with their leading space), rare words split into pieces, and nothing is ever unknown.</p>
+
+  <figure class="wide" id="fig-tokens">
+    <div class="tokwrap">
+      <div>
+        <p class="plab">The start of one validation document, as the model sees it</p>
+        <div class="tokpass" id="tokPass"></div>
+        <p class="hint" id="tokRead">Hover over a token to see its id and bytes.</p>
+      </div>
+      <div>
+        <p class="plab">Bytes per token, over the validation set</p>
+        <svg id="byteHist" class="chart" role="img" aria-label="Histogram of bytes per token"></svg>
+      </div>
+    </div>
+    <figcaption><b>Figure 1.</b> Left: each box is one token; a leading space is drawn as ␣. The dashed pair is one
+      character, the curly apostrophe, whose three UTF-8 bytes GPT-2 stores as two tokens: byte-level BPE can split a
+      character, and neither half is text on its own. Right: how many bytes the tokens of the validation set decode
+      to. The average is <span data-k="bpt">4.44</span> bytes, so one token covers about four characters of English.
+    </figcaption>
+  </figure>
+
+  <p>We pad the vocabulary to <span data-k="vocabPad">50,304</span>, the next multiple of 64. Those 47 extra rows
+    never appear in the data, and the model learns to give them no probability; in exchange the output matrix has a
+    shape the GPU's matrix units handle at full speed.</p>
+
+  <h2 id="bpb">Bits per byte, exactly</h2>
+  <p>The training loss is in nats per token, and a token here holds about four characters where Part 2's held one,
+    so the two numbers can't be compared. Bits per byte divides out the tokenizer: the total information the model
+    needs to encode the text, divided by the length of the text.</p>
+  <div class="eq">$$\text{bpb} \;=\; \frac{\sum_{i} -\ln p_\theta(x_i \mid x_{&lt;i})}{\ln 2 \cdot \sum_i \text{bytes}(x_i)}$$</div>
+  <p>Both sums run over the same predicted tokens <span class="m">$x_i$</span>. GPT-2's encoding is reversible at the
+    byte level, so the number of bytes behind each token id is a fixed table: we decode every id once and store its
+    length. The validation set's <span data-k="valTokens">10,485,760</span> target tokens decode to
+    <span data-k="valBytes">46,516,389</span> bytes. The end-of-text marker separates documents and is not text, so it
+    counts as zero bytes (it is <span data-k="eotPct">0.14%</span> of tokens). Every window has the same length, so the
+    summed loss is the mean loss times the number of tokens, and the result is exact rather than an estimate. A test
+    checks this against a direct computation.</p>
+  <p>On a pure ASCII text such as Tiny Shakespeare, a character is a byte and bits per byte is just the loss divided by
+    <span class="m">$\ln 2$</span>. Here it is the only number in this project that can compare models with different
+    tokenizers, including the byte-level models planned for later.</p>
+
+  <h2 id="loader">Feeding the model</h2>
+  <p>Training reads windows of <span class="m">$T + 1 = 1{,}025$</span> tokens: the first 1,024 are the input and the
+    last 1,024 the targets. The token stream of all shards is cut into non-overlapping windows, about a million of
+    them, and a permutation fixed by the seed sets the order in which they are read. A run of
+    <span class="m">$S$</span> steps therefore sees exactly <span class="m">$S \times 131{,}072$</span> distinct training
+    tokens, two runs with the same seed see identical batches, and changing the seed changes both the initial weights
+    and the data order.</p>
+  <p>Windows ignore document boundaries. A window often holds the end of one document, an end-of-text token, and
+    the start of the next, and attention can look across the marker. This is what GPT-2 and most small-scale
+    pretraining do; the model learns that text before the marker says little about text after it.</p>
+
+  <figure id="fig-docs">
+    <div class="panel"><svg id="docHist" class="chart tall" role="img" aria-label="Histogram of document lengths in tokens"></svg></div>
+    <figcaption><b>Figure 2.</b> Lengths of the <span data-k="docs">14,997</span> validation documents, in tokens, on
+      a log scale. The median is <span data-k="docMedian">407</span> tokens; <span data-k="docLong">17%</span> are longer
+      than the 1,024-token context, and a window then sees only part of them.</figcaption>
+  </figure>
+
+  <h2 id="model">The model</h2>
+  <p>The network is the GPT of Part 2, made larger: 8 blocks, width <span class="m">$C = 512$</span>, 8 heads of size 64,
+    context 1,024, no dropout because no token is seen twice, and no biases in the linear layers. It has
+    <span data-k="totalM">51.5M</span> parameters, and almost exactly half of them are the token embedding.</p>
+
+  <figure class="wide" id="fig-params">
+    <div class="panel">
+      <div class="plabrow"><p class="plab">Where the parameters are, for each row of the baseline ablation</p></div>
+      <svg id="paramBars" class="chart" role="img" aria-label="Parameter counts by component for four model variants"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> Each bar is one model variant, split by component. The token embedding
+      (<span class="m">$50{,}304 \times 512$</span>) is as large as all eight blocks together; it is also the output
+      layer, since the two share one matrix. Rotary embeddings remove the learned position table, and SwiGLU's MLP is
+      slightly larger than the GELU MLP, so the first and last rows happen to have exactly the same total.</figcaption>
+  </figure>
+
+  <p>This is why scaling studies count parameters carefully. An embedding row is looked up, not multiplied, so it
+    costs almost no computation and stores knowledge about one token rather than general skill. Kaplan et al. found
+    that loss follows a cleaner law in the number of <em>non-embedding</em> parameters, here
+    <span data-k="nonEmbM">25.2M</span>. Chinchilla counts everything. At 50M parameters the two counts differ by a
+    factor of two, which matters below.</p>
+
+  <h3>One component at a time</h3>
+  <p>GPT-2 was published in 2019. Most models trained since then replace three of its components, and the harness can
+    switch each one independently. The baseline ablation changes one per row, so each step's effect can be read on
+    its own:</p>
+  <div class="tablewrap"><table class="res" id="rows-table"></table></div>
+
+  <h2 id="rope">Rotary position embeddings</h2>
+  <p>GPT-2 adds a learned vector for each position to the token embedding. That has two weaknesses: the model has no
+    notion of position beyond the 1,024 it was trained on, and what attention usually needs is not where a token is
+    but how far back it is. Rotary embeddings (RoPE) put relative position directly into the attention score.</p>
+  <p>Split each query and key of size <span class="m">$d$</span> into <span class="m">$d/2$</span> pairs of coordinates,
+    and treat pair <span class="m">$i$</span> as a point in the plane. At position <span class="m">$t$</span>, rotate it by
+    the angle <span class="m">$t\,\theta_i$</span>, with frequencies <span class="m">$\theta_i = 10000^{-2i/d}$</span>
+    falling from 1 radian per position to about <span class="m">$10^{-4}$</span>. For one pair, with rotation matrix
+    <span class="m">$R(\phi)$</span>:</p>
+  <div class="eq">$$\big(R(m\theta)\,q\big)^{\!\top}\big(R(n\theta)\,k\big) \;=\; q^\top R(m\theta)^\top R(n\theta)\,k \;=\; q^\top R\big((n-m)\theta\big)\,k$$</div>
+  <p>A rotation's transpose is its inverse, so the two absolute angles combine into one that depends only on the
+    offset <span class="m">$n - m$</span>. Summed over pairs, the score between a query and a key depends on their
+    contents and on how far apart they are, never on where they sit. Fast-turning pairs distinguish neighbouring
+    positions; slow-turning pairs barely move across the whole context and act almost like position-free channels.
+    Nothing is added to the residual stream, rotation keeps vector lengths, and there are no parameters. A test checks
+    that shifting both positions by the same amount leaves the score unchanged.</p>
+
+  <figure class="wide" id="fig-rope">
+    <div class="duo">
+      <div>
+        <p class="plab">Angle of each pair, by position <small>(cos of the angle)</small></p>
+        <canvas id="ropeCanvas" class="ropecv" aria-label="Heatmap of rotation angles by pair and position"></canvas>
+      </div>
+      <div>
+        <div class="plabrow"><p class="plab">Score of a query with the same vector, by distance</p>
+          <div class="ctl tight" id="ropeBase" role="group" aria-label="RoPE base"></div></div>
+        <svg id="ropeScore" class="chart" role="img" aria-label="Attention score against relative distance"></svg>
+      </div>
+    </div>
+    <figcaption><b>Figure 4.</b> Computed from the definition, with head size 64 as in our model. Left: rows are the
+      32 pairs, fastest at the top; columns are positions 0 to 1,023. Right: the score
+      <span class="m">$\langle R(m\theta)q, R(n\theta)q\rangle$</span> for a query matched with a key of identical
+      content, against the distance <span class="m">$n - m$</span>, as a fraction of its value at distance 0, averaged over random vectors; the average works out to the mean of
+      <span class="m">$\cos((n-m)\theta_i)$</span> over the 32 pairs. Identical content scores highest at short range and less further back, a mild
+      built-in preference for nearby tokens. A larger base slows every rotation and stretches this decay over longer
+      distances.</figcaption>
+  </figure>
+
+  <h2 id="norm-mlp">RMSNorm, SwiGLU and no biases</h2>
+  <p><b>RMSNorm.</b> LayerNorm subtracts each vector's mean, divides by its standard deviation, then applies a learned
+    gain and bias. RMSNorm (Zhang and Sennrich, 2019) keeps only the rescaling:</p>
+  <div class="eq">$$\text{RMSNorm}(x) = g \odot \frac{x}{\sqrt{\tfrac{1}{C}\sum_j x_j^2 + \epsilon}}$$</div>
+  <p>Their argument is that LayerNorm's benefit comes from controlling the scale of the activations, not from
+    centring them. Dropping the mean removes one reduction over the vector and the bias, which saves a little time
+    with no loss in quality in their experiments. It is the norm in Llama, Mistral, DeepSeek and most models since.</p>
+  <p><b>SwiGLU.</b> GPT-2's MLP computes <span class="m">$W_2\,\text{GELU}(W_1 x)$</span>. A gated linear unit
+    (Shazeer, 2020) computes two projections and lets one gate the other, element by element:</p>
+  <div class="eq">$$\text{SwiGLU}(x) = W_2\big(\,\text{SiLU}(W_g x) \odot W_u x\,\big), \qquad \text{SiLU}(z) = z\,\sigma(z)$$</div>
+  <p>Each hidden unit becomes the product of two learned functions of the input instead of one, which lets the MLP
+    express multiplicative interactions directly. Shazeer found it consistently improved quality at the same cost.
+    It has three matrices instead of two, so to keep the parameter count we shrink the hidden width from
+    <span class="m">$4C$</span> to <span class="m">$\tfrac{8}{3}C$</span>: <span class="m">$3 \cdot C \cdot \tfrac{8}{3}C = 2 \cdot C \cdot 4C$</span>.
+    Rounded up to a multiple of 64, that is <span data-k="swigluHidden">1,408</span> units for
+    <span class="m">$C = 512$</span>.</p>
+  <p><b>No biases.</b> Every row drops the biases of the linear layers and of LayerNorm. They hold a negligible share of
+    the parameters and modern models omit them; dropping them in every row keeps the comparison to one change per
+    row.</p>
+
+  <h2 id="compute">Compute and the training setup</h2>
+  <p>Training a weight costs about 6 floating-point operations per token: 2 for its multiply-add in the forward pass
+    and 4 in the backward pass, which computes gradients for both the input and the weight. Attention adds its own
+    matrix products, which grow with the context: for each layer, scores and weighted values cost
+    <span class="m">$2 \cdot 2 \cdot T \cdot C$</span> per token forward, halved by the causal mask, and three times that with
+    the backward pass.</p>
+  <div class="eq">$$\text{FLOPs per token} \;\approx\; 6N_{\text{matmul}} + 6\,L\,C\,T$$</div>
+  <p>Here <span class="m">$N_{\text{matmul}}$</span> counts the weights used in matrix products: the shared
+    embedding counts once, as the output layer, and the position table not at all. For our model this is
+    <span data-k="gflops">0.331</span> GFLOPs per token, so one 300M-token run costs about
+    <span data-k="runFlops">9.9 × 10¹⁶</span> FLOPs.</p>
+  <p>Each optimizer step uses <span class="m">$128 \times 1{,}024 = 131{,}072$</span> tokens. That batch doesn't fit in
+    memory at once, so the step accumulates gradients over 8 micro-batches of 16 sequences, scaling each micro-batch's
+    loss by <span class="m">$1/8$</span> so the summed gradient equals the gradient of the mean. Matrix products run in
+    bfloat16 under autocast, the loss is computed in float32, and <code>torch.compile</code> fuses the model's small
+    operations into larger GPU kernels. Optimisation is AdamW with
+    <span class="m">$\beta = (0.9, 0.95)$</span>, weight decay 0.1 on matrices only, gradient clipping at 1.0, 200 warmup
+    steps and cosine decay to a tenth of the peak.</p>
+  <p id="speedPara" hidden>On the RTX 4080 SUPER the GPT-2 row trains at <span data-k="tokps">200k</span> tokens per
+    second, about <span data-k="tflops">66</span> TFLOP/s by the count above, with <span data-k="mem">7.8</span> GB of
+    peak memory; a 300M-token run takes about <span data-k="runMin">26</span> minutes.</p>
+
+  <h2 id="lr">The learning rate</h2>
+  <p>Of all the hyperparameters, the learning rate has the largest effect on the final loss, and its best value
+    depends on the model. Too small and the run ends far from where it could have reached; too large and training
+    oscillates or diverges. If a comparison uses one fixed rate, a change to the architecture that merely shifts the
+    best rate looks like an improvement or a regression. Narang et al. (2021) re-implemented dozens of published
+    transformer modifications in one codebase, and most of the reported gains did not carry over.</p>
+
+  <h3>Why there is a limit</h3>
+  <p>Near a minimum, any smooth loss looks like a quadratic bowl. Write it along its principal directions as
+    <span class="m">$f(w) = \tfrac{1}{2}\sum_i \lambda_i w_i^2$</span>, where the curvatures
+    <span class="m">$\lambda_i$</span> are the eigenvalues of the Hessian. A gradient step with rate
+    <span class="m">$\eta$</span> multiplies each coordinate by a fixed factor:</p>
+  <div class="eq">$$w_i \leftarrow w_i - \eta\,\lambda_i w_i = (1 - \eta\lambda_i)\,w_i$$</div>
+  <p>Coordinate <span class="m">$i$</span> shrinks if <span class="m">$|1 - \eta\lambda_i| < 1$</span>, that is if
+    <span class="m">$\eta < 2/\lambda_i$</span>. So the sharpest direction sets a hard ceiling,
+    <span class="m">$\eta < 2/\lambda_{\max}$</span>, while the flattest direction sets the speed: it shrinks by
+    <span class="m">$1 - \eta\lambda_{\min}$</span> per step, which is slow whenever <span class="m">$\eta$</span> must be
+    small. The best fixed rate sits just under the ceiling. Real networks are not quadratic, but the same picture holds
+    locally, and Cohen et al. (2021) observed that full-batch training drives the sharpness up until it hovers right
+    at <span class="m">$2/\eta$</span>: the learning rate shapes which region of the loss surface the model ends up in.</p>
+
+  <figure class="wide" id="fig-gd">
+    <div class="gdwrap">
+      <div class="ctl gdctl">
+        <label class="range">Learning rate <span class="m">$\eta$</span>
+          <input type="range" id="lrSlider" min="0" max="100" step="1" value="94" aria-label="Learning rate">
+          <output id="lrOut"></output></label>
+        <div class="ctl tight" id="lrPresets" role="group" aria-label="Preset learning rates"></div>
+      </div>
+      <div class="duo flat">
+        <div><canvas id="gdCanvas" class="gdcv" aria-label="Gradient descent path on a quadratic bowl"></canvas></div>
+        <div><svg id="gdLoss" class="chart" role="img" aria-label="Loss against step"></svg></div>
+      </div>
+      <p class="hint" id="gdRead"></p>
+    </div>
+    <figcaption><b>Figure 5.</b> A simulation, not our model: gradient descent on a bowl with curvatures
+      <span class="m">$\lambda = 1$</span> and <span class="m">$\lambda = 20$</span>, from the same start, for 40 steps.
+      Left: the path over the contours. Right: the loss, on a log scale. Below <span class="m">$\eta = 2/20 = 0.1$</span>
+      the run converges, fastest just under it; just above, the steep direction oscillates with growing amplitude and
+      the run diverges. A rate a hundred times smaller is safe and nearly useless.</figcaption>
+  </figure>
+
+  <h3>Noise, and why Adam still needs a rate</h3>
+  <p>Each step estimates the gradient from one batch, so every update carries noise of a size proportional to the
+    rate. Even at the right point, a large rate keeps the weights bouncing around the bottom of the bowl, and the loss
+    settles above the minimum by an amount that grows with <span class="m">$\eta$</span>. That is the case for a
+    schedule: a large rate early to move far, a small rate late to settle.</p>
+  <p>Adam divides each coordinate's update by a running estimate of its gradient's size, so the update of every weight
+    is about <span class="m">$\eta$</span> in magnitude whatever the scale of its gradient. That removes the dependence
+    on the raw curvature of each coordinate, but not the need to choose <span class="m">$\eta$</span>: it is now the
+    typical size of every weight change, and a 50M-parameter network has a narrow band where that size is right.</p>
+
+  <h2 id="schedule">Warmup and decay</h2>
+  <p><b>Warmup.</b> At the first steps Adam's estimate of each gradient's size comes from one or two batches and is
+    unreliable, and the freshly initialised network can have very sharp directions; full-size updates then can push the
+    model into a bad region it never recovers from. A short linear ramp (200 steps here, under 10% of a run) avoids
+    this. Pre-LN transformers like ours are less fragile than the original post-LN design (Xiong et al., 2020), but
+    warmup is cheap insurance.</p>
+  <p><b>Decay.</b> Kaplan et al. found that, as long as the schedule has a warmup and ends with a decay to a small
+    rate, its exact shape matters little; the total area under it matters more. Cosine decay, used by GPT-3, Chinchilla
+    and Llama, lowers the rate smoothly over the whole run. Its weakness is that it must know the run length in advance:
+    stopping a cosine run halfway gives a worse model than a shorter run that finished its decay. The
+    warmup–stable–decay (WSD) schedule (MiniCPM; Hägele et al., 2024) keeps the rate constant and decays only over the
+    last 10–20% of steps. Its loss stays higher during the stable phase and drops sharply in the decay, which is the
+    noise floor of the previous section being removed. Because the decay can be started from any checkpoint of the
+    stable phase, one run yields models for several budgets.</p>
+
+  <figure id="fig-sched">
+    <div class="panel">
+      <div class="plabrow"><p class="plab">Learning rate over a run, as a fraction of the peak</p>
+        <div class="ctl tight" id="schedModes" role="group" aria-label="Compare schedules"></div></div>
+      <svg id="schedChart" class="chart" role="img" aria-label="Learning rate schedules"></svg>
+    </div>
+    <figcaption><b>Figure 6.</b> The solid line is the schedule our runs use, computed by the training code for a
+      300M-token run (<span data-k="steps">2,288</span> steps). The dashed comparison is a WSD schedule with the same
+      warmup and a decay over the last 20% of steps, or a constant rate.</figcaption>
+  </figure>
+
+  <h2 id="labs">How labs choose the learning rate</h2>
+  <p>Labs publish few details of their internal recipes, but their papers and open model reports show four
+    recurring practices.</p>
+  <p><b>Sweep small, fit, extrapolate.</b> No one can sweep the learning rate of a frontier model: the final run is
+    affordable once. Instead, labs sweep learning rate and batch size on many small models, fit how the best values move
+    with scale, and read off the values for the large run. DeepSeek LLM (2024) published such fits, covered in
+    <a href="#hyper">a later section</a>.</p>
+  <p><b>Make the best rate transfer: μP.</b> Under the usual parametrisation, the best learning rate shifts as a
+    model gets wider, because the size of each layer's update relative to its activations changes with width. The
+    maximal update parametrisation (μP; Yang et al., 2022) rescales the initialisation and the per-layer learning rates
+    with width so that update sizes stay constant, and with them the best rate. One tunes on a narrow proxy model and
+    reuses the values at full width ("μTransfer"). Cerebras-GPT and MiniCPM document using it.</p>
+  <p><b>Schedules that don't fix the budget.</b> WSD lets one run serve several token budgets and makes sweeps over
+    the run length cheap, which is why it spread quickly after MiniCPM.</p>
+  <p><b>Different rates for different parameters.</b> Embeddings, the output layer, norms and the hidden matrices
+    behave differently, and modern recipes often give them different rates or even different optimizers. Muon, which
+    orthogonalises the update of each hidden matrix, is used for the hidden matrices alongside AdamW for the rest in
+    modded-nanogpt and in Moonshot's Kimi K2.</p>
+  <p>Within one model size and one budget, as in this project, μP and fitted laws add little: a small sweep of the
+    learning rate on a shortened run is the standard tool, and the next two sections explain what it should find.</p>
+
+  <h2 id="scaling">Scaling laws</h2>
+  <p>A power law <span class="m">$y = a x^{-k}$</span> becomes a straight line on log–log axes:
+    <span class="m">$\log y = \log a - k \log x$</span>. Its defining property is scale-free improvement: every
+    doubling of <span class="m">$x$</span> multiplies <span class="m">$y$</span> by the same factor
+    <span class="m">$2^{-k}$</span>, whether <span class="m">$x$</span> is a thousand or a billion. In 2020 Kaplan et al.
+    showed that the test loss of transformer language models follows such laws over many orders of magnitude, in the
+    number of non-embedding parameters <span class="m">$N$</span>, in the number of training tokens
+    <span class="m">$D$</span>, and in compute <span class="m">$C$</span>, when the other two don't limit it:</p>
+  <div class="eq">$$L(N) = \Big(\frac{8.8 \times 10^{13}}{N}\Big)^{0.076}, \qquad L(D) = \Big(\frac{5.4 \times 10^{13}}{D}\Big)^{0.095}$$</div>
+  <p>The exponents are small: halving the loss this way takes enormous factors. But the lines are straight enough to
+    predict a model a thousand times larger from small runs, which turned scaling from guesswork into planning.</p>
+
+  <h3>Chinchilla: how to spend a compute budget</h3>
+  <p>Training compute is about <span class="m">$C \approx 6ND$</span>. For a fixed budget, a larger model sees fewer
+    tokens. Kaplan et al. concluded that most extra compute should go into the model. Hoffmann et al. (2022) trained
+    over 400 models, from 70M to 16B parameters, and fitted the loss as a function of both:</p>
+  <div class="eq">$$L(N, D) \;=\; E + \frac{A}{N^{\alpha}} + \frac{B}{D^{\beta}}, \qquad E = 1.69,\; A = 406.4,\; B = 410.7,\; \alpha = 0.34,\; \beta = 0.28$$</div>
+  <p><span class="m">$E$</span> is the loss no model can beat, the entropy of the text itself; the second term is the
+    error from a model too small; the third the error from too little training. Minimising
+    <span class="m">$L$</span> subject to <span class="m">$6ND = C$</span> gives the compute-optimal split: both
+    <span class="m">$N$</span> and <span class="m">$D$</span> should grow roughly as <span class="m">$\sqrt{C}$</span>, about
+    20 tokens per parameter. Their 70B-parameter Chinchilla, trained on 1.4T tokens, beat the 280B Gopher at the same
+    compute, and the result reshaped how models were trained.</p>
+  <p>Two later papers refined it. Besiroglu et al. (2024) refitted the parametric form to data recovered from
+    Chinchilla's figures and found different constants (<span class="m">$E = 1.82$</span>,
+    <span class="m">$A = 482$</span>, <span class="m">$B = 2085$</span>, <span class="m">$\alpha = 0.348$</span>,
+    <span class="m">$\beta = 0.366$</span>) that agree with Chinchilla's other two methods, near 20 tokens per parameter,
+    whereas the published constants imply about 70. Porian et al. (2024) traced the disagreement between Kaplan and
+    Chinchilla to three choices: counting the output layer's computation, the length of warmup, and tuning the optimizer
+    separately at each scale. With those corrected, they recover Chinchilla's law.</p>
+
+  <figure class="wide" id="fig-chin">
+    <div class="duo">
+      <div>
+        <div class="plabrow"><p class="plab">Predicted loss over model size and data</p>
+          <div class="ctl tight" id="fitModes" role="group" aria-label="Which fit"></div></div>
+        <canvas id="chinCanvas" class="chincv" aria-label="Contour map of predicted loss by parameters and tokens"></canvas>
+        <p class="hint" id="chinRead">Hover over the map to read the predicted loss.</p>
+      </div>
+      <div>
+        <p class="plab">At our compute budget, which model size is best?</p>
+        <svg id="isoChart" class="chart" role="img" aria-label="Predicted loss against model size at fixed compute"></svg>
+      </div>
+    </div>
+    <figcaption><b>Figure 7.</b> Chinchilla's fitted law, computed from the published constants or from the
+      replication's. Left: model size on the horizontal axis, training tokens on the vertical, colour for predicted loss (darker is lower);
+      grey lines are budgets of equal compute <span class="m">$6ND$</span>, and the dashed line is the compute-optimal
+      frontier. The dot is our model at 300M tokens. Right: along our budget's line, the predicted loss for each model
+      size, with the minimum and our model marked. The losses are in nats per token of Chinchilla's own data and
+      tokenizer, so only the shapes carry over to our setup, not the values.</figcaption>
+  </figure>
+
+  <p>For our budget of <span data-k="ourC">9.3 × 10¹⁶</span> FLOPs, the published fit puts the optimum at
+    <span data-k="hoffN">…</span> parameters trained on <span data-k="hoffD">…</span> tokens, and the replication at
+    <span data-k="epochN">…</span> on <span data-k="epochD">…</span>. Our 51.5M-parameter model sees
+    <span data-k="tpp">5.8</span> tokens per parameter, so for this budget it is somewhat larger, and trained on fewer
+    tokens, than the compute-optimal split. That is a choice: every technique in this project must be compared at a
+    fixed, affordable budget, and training our model at 20 tokens per parameter would take
+    <span data-k="chinD">1.0B</span> tokens, <span data-k="chinX">3.4</span> times as long. The curve on the right is
+    flat near its minimum, so the predicted cost of being off the optimum is small. All variants train on exactly the
+    same tokens, which keeps the comparison fair at this budget; whether a ranking holds when models are trained much
+    longer is a separate question.</p>
+
+  <h2 id="hyper">Scaling laws for the learning rate</h2>
+  <p>The same method applies to hyperparameters. Three published fits give a prediction for our model:</p>
+  <p><b>Kaplan et al. (2020)</b> trained most models with a rule of thumb in the number of non-embedding parameters,
+    <span class="m">$\eta(N) \approx 0.003239 - 0.0001395 \ln N$</span>. The paper doesn't say which logarithm, but only
+    the natural one makes the rate reach zero near <span class="m">$N = 10^{10}$</span>, where the paper says the rule
+    breaks down. For <span class="m">$N = $</span> <span data-k="nonEmbM">25.2M</span> it gives
+    <span data-k="lrKaplan">8.6 × 10⁻⁴</span>, for their setup of 250,000 steps of 0.5M tokens, far longer than ours.</p>
+  <p><b>DeepSeek LLM (2024)</b> swept batch size and learning rate on budgets from
+    <span class="m">$10^{17}$</span> to <span class="m">$2 \times 10^{19}$</span> FLOPs and fitted both against compute,
+    measured as <span class="m">$C = MD$</span> with <span class="m">$M = 72\,L\,C^2 + 12\,L\,C\,T$</span> non-embedding
+    FLOPs per token:</p>
+  <div class="eq">$$\eta_{\text{opt}} = 0.3118\; C^{-0.1250}, \qquad B_{\text{opt}} = 0.2920\; C^{0.3271}\ \text{tokens}$$</div>
+  <p>The fit reproduces the values they used for DeepSeek 7B (a rate of
+    <span class="m">$4.2 \times 10^{-4}$</span> and a batch of 9.4M tokens). For our model,
+    <span class="m">$M = $</span> <span data-k="dsM">201M</span>, so a 300M-token run has
+    <span class="m">$C = $</span> <span data-k="dsC">6.0 × 10¹⁶</span>, just under the range they fitted. The law predicts a
+    rate of <span data-k="lrDS">2.5 × 10⁻³</span> and a batch of <span data-k="bDS">90k</span> tokens, close to our
+    131k.</p>
+  <p><b>Bjorck et al. (2024)</b> studied the training horizon and found the best rate falls with the number of tokens as
+    <span class="m">$\eta^* \propto D^{-\beta}$</span>, with <span class="m">$\beta \approx 0.32$</span> in their joint fit
+    over model size and data. Their full fit, <span class="m">$\eta^* = 0.0077\, N^{-0.23} D^{-0.32}$</span> with
+    <span class="m">$N$</span> in millions and <span class="m">$D$</span> in billions, gives
+    <span data-k="lrBjorck">5 × 10⁻³</span> for us. The horizon term matters most for our sweep, which runs at 100M
+    tokens instead of 300M: the best rate at 300M should be about <span class="m">$3^{-0.32} \approx 0.70$</span> times
+    the best rate at 100M.</p>
+  <p>The three predictions span a factor of six, from <span data-k="lrMin">8.6 × 10⁻⁴</span> to
+    <span data-k="lrMax">5 × 10⁻³</span>. Each was fitted on different data, optimizers, schedules and batch sizes, and
+    the spread is the honest summary of how well such laws transfer between setups: they say where to look, not what
+    to use.</p>
+
+  <h2 id="sweep">Our sweep</h2>
+  <p>We sweep three rates a factor of two apart, <span class="m">$10^{-3}$</span>, <span class="m">$2 \times 10^{-3}$</span>
+    and <span class="m">$4 \times 10^{-3}$</span>, bracketing the predictions. Near the optimum the final loss is flat in
+    the logarithm of the rate, so a factor-of-two grid is fine enough, and if the best value lands on an edge the grid
+    is extended. We sweep the first and last rows of the ablation, GPT-2's components and the full modern set, since
+    a change of components is exactly what can move the best rate; if both prefer the same value, the two rows between
+    them almost certainly do too. Each sweep run is 100M tokens, a third of a real run, and the horizon law above says
+    how to correct for that.</p>
+
+  <figure class="wide" id="fig-lr">
+    <div class="panel">
+      <svg id="lrChart" class="chart tall" role="img" aria-label="Predicted best learning rates and sweep results"></svg>
+    </div>
+    <figcaption><b>Figure 8.</b> The horizontal axis is the learning rate, on a log scale. Grey ticks: the three
+      predictions above for a 300M-token run. Shaded columns: our sweep grid. Points, when present: the final validation
+      bits per byte of each finished 100M-token sweep run, for GPT-2's components and the modern set.</figcaption>
+  </figure>
+  <div id="sweepRuns"></div>
+
+  <h2 id="limits">Limits</h2>
+  <p>All runs use one seed. On Tiny Shakespeare two seeds of the same model agreed within 0.007 nats, and Kaplan et al.
+    report run-to-run differences of up to 0.05 in loss for small models, so differences of that size between rows
+    must be read with care. The token budget is fixed at 300M tokens, below the compute-optimal ratio; techniques whose
+    benefit grows with training length can be undervalued. The learning rate is chosen on shortened runs and corrected
+    with a published horizon law rather than measured at full length. The scaling-law constants on this page come from
+    other people's data and tokenizers, and only their shapes, not their loss values, apply here.</p>
+
+  <h3>How the code is checked</h3>
+  <ul class="checks">
+    <li><b>Data.</b> Shard headers are validated; the loader visits every window exactly once across shards, with
+      targets shifted by one; the order depends only on the seed; validation windows don't overlap.</li>
+    <li><b>Bits per byte.</b> The byte table reproduces the UTF-8 length of text with accents, CJK characters and
+      emoji, and the evaluation matches a direct sum of per-token losses and bytes.</li>
+    <li><b>Components.</b> RoPE scores depend only on relative position and preserve lengths; SwiGLU matches the GELU
+      MLP's parameter count within 5%; every combination of components is causal and starts at
+      <span class="m">$\ln V$</span>; a modern model memorises a batch.</li>
+    <li><b>Configs.</b> The four baseline rows change exactly one component each, and unknown config keys are
+      rejected.</li>
+  </ul>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <p>The figures read <code>docs/data/pretraining.json</code>, written by <code>minigpt.pretraining_report</code> from
+    the configs, the validation shard and the run logs.</p>
+  <div class="cmd"><pre id="cmd"><code>git clone https://github.com/Adam-Gassem/minigpt-research
+cd minigpt-research && uv sync
+uv run python -m minigpt.fineweb --train-shards 10     # ~2.2 GB of tokenized FineWeb
+bash scripts/lr_sweep.sh --wandb                       # 6 runs of 100M tokens, ~10 min each
+uv run python -m minigpt.pretraining_report
+uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>G. Penedo et al. <a href="https://arxiv.org/abs/2406.17557">The FineWeb datasets: decanting the web for the finest text data at scale</a>, 2024.</li>
+    <li>R. Sennrich, B. Haddow and A. Birch. <a href="https://arxiv.org/abs/1508.07909">Neural machine translation of rare words with subword units</a>, 2016.</li>
+    <li>A. Radford et al. <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">Language models are unsupervised multitask learners</a> (GPT-2), 2019.</li>
+    <li>K. Jordan et al. <a href="https://github.com/KellerJordan/modded-nanogpt">modded-nanogpt</a>, and <a href="https://kellerjordan.github.io/posts/muon/">Muon: an optimizer for hidden layers in neural networks</a>, 2024.</li>
+    <li>J. Su et al. <a href="https://arxiv.org/abs/2104.09864">RoFormer: enhanced transformer with rotary position embedding</a>, 2021.</li>
+    <li>B. Zhang and R. Sennrich. <a href="https://arxiv.org/abs/1910.07467">Root mean square layer normalization</a>, 2019.</li>
+    <li>N. Shazeer. <a href="https://arxiv.org/abs/2002.05202">GLU variants improve transformer</a>, 2020.</li>
+    <li>S. Narang et al. <a href="https://arxiv.org/abs/2102.11972">Do transformer modifications transfer across implementations and applications?</a>, 2021.</li>
+    <li>J. Cohen et al. <a href="https://arxiv.org/abs/2103.00065">Gradient descent on neural networks typically occurs at the edge of stability</a>, 2021.</li>
+    <li>R. Xiong et al. <a href="https://arxiv.org/abs/2002.04745">On layer normalization in the transformer architecture</a>, 2020.</li>
+    <li>S. Hu et al. <a href="https://arxiv.org/abs/2404.06395">MiniCPM: unveiling the potential of small language models with scalable training strategies</a>, 2024.</li>
+    <li>A. Hägele et al. <a href="https://arxiv.org/abs/2405.18392">Scaling laws and compute-optimal training beyond fixed training durations</a>, 2024.</li>
+    <li>G. Yang et al. <a href="https://arxiv.org/abs/2203.03466">Tensor programs V: tuning large neural networks via zero-shot hyperparameter transfer</a>, 2022.</li>
+    <li>N. Dey et al. <a href="https://arxiv.org/abs/2304.03208">Cerebras-GPT: open compute-optimal language models trained on the Cerebras wafer-scale cluster</a>, 2023.</li>
+    <li>Kimi Team. <a href="https://arxiv.org/abs/2507.20534">Kimi K2: open agentic intelligence</a>, 2025.</li>
+    <li>J. Kaplan et al. <a href="https://arxiv.org/abs/2001.08361">Scaling laws for neural language models</a>, 2020.</li>
+    <li>J. Hoffmann et al. <a href="https://arxiv.org/abs/2203.15556">Training compute-optimal large language models</a> (Chinchilla), 2022.</li>
+    <li>T. Besiroglu et al. <a href="https://arxiv.org/abs/2404.10102">Chinchilla scaling: a replication attempt</a>, 2024.</li>
+    <li>T. Porian et al. <a href="https://arxiv.org/abs/2406.19146">Resolving discrepancies in compute-optimal scaling of language models</a>, 2024.</li>
+    <li>DeepSeek-AI. <a href="https://arxiv.org/abs/2401.02954">DeepSeek LLM: scaling open-source language models with longtermism</a>, 2024.</li>
+    <li>J. Bjorck et al. <a href="https://arxiv.org/abs/2409.19913">Scaling optimal LR across token horizons</a>, 2024.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="pretraining.js"></script>
+</body>
+</html>
