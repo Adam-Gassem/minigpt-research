@@ -1,0 +1,3 @@
+# Row 2: rotary position embeddings instead of learned absolute positions.
+extends = "gpt2.toml"
+pos = "rope"

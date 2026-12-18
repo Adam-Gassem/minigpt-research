@@ -1,0 +1,3 @@
+# Row 3: RMSNorm instead of LayerNorm.
+extends = "rope.toml"
+norm = "rmsnorm"

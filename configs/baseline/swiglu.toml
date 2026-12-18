@@ -1,0 +1,3 @@
+# Row 4, the modern baseline every later technique is compared against: SwiGLU MLP.
+extends = "rmsnorm.toml"
+mlp = "swiglu"

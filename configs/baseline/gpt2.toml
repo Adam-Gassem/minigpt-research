@@ -1,0 +1,6 @@
+# Row 1 of the baseline ablation: GPT-2's components (learned absolute positions,
+# LayerNorm, GELU MLP). Linear layers have no biases in every row, so each row changes
+# exactly one component. Size and training budget come from TrainConfig's defaults.
+bias = false
+tags = ["baseline-ablation"]
+wandb_group = "baseline-ablation"
