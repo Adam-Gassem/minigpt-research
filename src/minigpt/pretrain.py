@@ -16,12 +16,14 @@ from __future__ import annotations
 import argparse
 import dataclasses
 import math
+import sys
 import time
 import tomllib
 from dataclasses import dataclass
 from pathlib import Path
 
 import torch
+from tqdm import tqdm
 
 from minigpt import fineweb
 from minigpt.logging_utils import RunLogger, git_info
@@ -246,6 +248,10 @@ def main() -> None:
     optimizer = make_optimizer(model, cfg)
 
     cuda = cfg.device.startswith("cuda")
+    # In a terminal the bar refreshes every second; redirected to a file, once a minute.
+    bar = tqdm(total=cfg.steps, desc=cfg.run_name, unit="step", dynamic_ncols=True,
+               mininterval=1 if sys.stderr.isatty() else 60)  # fmt: skip
+    postfix = {}
     t_start = time.perf_counter()
     for step in range(cfg.steps + 1):
         last = step == cfg.steps
@@ -253,8 +259,11 @@ def main() -> None:
             result = evaluate(train_model, val if last else val_quick, bytes_per_token, cfg)
             logger.log(step, tokens=step * cfg.tokens_per_step, val_loss=result["loss"],
                        val_bpb=result["bpb"], elapsed_s=time.perf_counter() - t_start)  # fmt: skip
-            print(f"step {step:5d} | val loss {result['loss']:.4f} | val bpb {result['bpb']:.4f}"
-                  f"{' (full validation set)' if last else ''}")  # fmt: skip
+            note = " (full validation set)" if last else ""
+            tqdm.write(f"step {step:5d} | val loss {result['loss']:.4f} "
+                       f"| val bpb {result['bpb']:.4f}{note}")  # fmt: skip
+            postfix["val_bpb"] = f"{result['bpb']:.4f}"
+            bar.set_postfix(postfix, refresh=False)
         if last:
             break
 
@@ -292,9 +301,12 @@ def main() -> None:
                 elapsed_s=time.perf_counter() - t_start,
                 **speed,
             )
-            if step % (cfg.log_interval * 10) == 0:
-                print(f"step {step:5d} | train {train_loss:.4f} | lr {lr:.2e} "
-                      f"| {cfg.tokens_per_step / dt:,.0f} tok/s")  # fmt: skip
+            postfix.update(loss=f"{train_loss:.4f}", lr=f"{lr:.1e}")
+            if speed:
+                postfix["tok/s"] = f"{speed['tokens_per_s'] / 1e3:.0f}k"
+            bar.set_postfix(postfix, refresh=False)
+        bar.update(1)
+    bar.close()
 
     import tiktoken
 
