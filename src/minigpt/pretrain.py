@@ -50,7 +50,7 @@ class TrainConfig:
     val_tokens: int = 10_485_760  # fixed validation prefix scored at the end of every run
     eval_tokens: int = 1_048_576  # smaller prefix of it, scored during training
     # optimisation
-    token_budget: int = 200_000_000
+    token_budget: int = 300_000_000  # ~27 min for the baseline on an RTX 4080 SUPER
     batch_size: int = 128  # sequences per optimizer step
     micro_batch_size: int = 16  # sequences per forward pass; the rest is gradient accumulation
     lr: float = 3e-3
