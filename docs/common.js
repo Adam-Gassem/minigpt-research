@@ -16,6 +16,11 @@ window.MG = (() => {
   };
   const rgb = (name) => resolved(name).match(/\d+(\.\d+)?/g).slice(0, 3).map(Number);
 
+  // on narrow screens the article nav scrolls sideways: bring the current page's link into view
+  const navBar = document.querySelector(".parts"), current = navBar?.querySelector("[aria-current=page]");
+  if (navBar && current && navBar.scrollWidth > navBar.clientWidth)
+    navBar.scrollLeft = current.offsetLeft - navBar.offsetLeft - (navBar.clientWidth - current.offsetWidth) / 2;
+
   // table of contents: highlight the section in view
   const tocLinks = [...document.querySelectorAll("#toc a")];
   const tocObserver = new IntersectionObserver(

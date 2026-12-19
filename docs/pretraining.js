@@ -12,7 +12,7 @@
   };
   const ACC = "var(--accent)", NEG = "var(--neg)";
   const txt = (x, y, t, anchor = "middle", op = 0.6, size = 11, extra = "") =>
-    `<text x="${x}" y="${y}" font-size="${size}" text-anchor="${anchor}" fill="currentColor" fill-opacity="${op}" ${extra}>${t}</text>`;
+    `<text x="${x}" y="${y}" font-size="${size}" text-anchor="${anchor}" ${extra.includes("fill=") ? "" : 'fill="currentColor"'} fill-opacity="${op}" ${extra}>${t}</text>`;
   const hline = (x1, x2, y, op = 0.08, dash = "") => `<line x1="${x1}" x2="${x2}" y1="${y}" y2="${y}" stroke="currentColor" stroke-opacity="${op}" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`;
   const vline = (x, y1, y2, op = 0.08, dash = "") => `<line x1="${x}" x2="${x}" y1="${y1}" y2="${y2}" stroke="currentColor" stroke-opacity="${op}" ${dash ? `stroke-dasharray="${dash}"` : ""}/>`;
   const size = (svg) => [svg.clientWidth, svg.clientHeight];

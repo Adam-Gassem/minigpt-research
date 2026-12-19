@@ -574,6 +574,8 @@
 cd minigpt-research && uv sync
 uv run python -m minigpt.fineweb --train-shards 10     # ~2.2 GB of tokenized FineWeb
 bash scripts/lr_sweep.sh --wandb                       # 6 runs of 100M tokens, ~10 min each
+LRS="8e-3" bash scripts/lr_sweep.sh --wandb            # the extension of the grid
+bash scripts/baseline_ablation.sh --wandb              # the 4 rows, 300M tokens, ~27 min each
 uv run python -m minigpt.pretraining_report
 uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
 
