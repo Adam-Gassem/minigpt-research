@@ -122,9 +122,11 @@ class HyperConnection(nn.Module):
         if self.record:
             self.last_res = res.detach()
         dt = x.dtype
-        h = torch.einsum("btn,btnc->btc", pre.to(dt), x)
+        # broadcast-and-sum rather than einsum: with n = 4 these are memory-bound
+        # elementwise ops, which compile into fused kernels instead of tiny batched matmuls
+        h = (pre.to(dt).unsqueeze(-1) * x).sum(dim=-2)  # (B, T, C)
         y = sublayer(h)
-        mixed = torch.einsum("btmn,btnc->btmc", res.to(dt), x)
+        mixed = (res.to(dt).unsqueeze(-1) * x.unsqueeze(-3)).sum(dim=-2)  # (B, T, n, C)
         return mixed + post.to(dt).unsqueeze(-1) * y.unsqueeze(-2)
 
 
