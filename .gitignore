@@ -230,3 +230,4 @@ runs/
 wandb/
 *.bin
 *.pt
+logs/
