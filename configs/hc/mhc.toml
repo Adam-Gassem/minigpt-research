@@ -1,0 +1,5 @@
+# Manifold-constrained hyper-connections (Xie et al. 2025): as hc.toml, but the mixing
+# matrices are projected onto doubly stochastic matrices (Sinkhorn) and the read and write
+# weights are kept non-negative.
+extends = "hc.toml"
+hc = "mhc"

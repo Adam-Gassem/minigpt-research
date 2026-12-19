@@ -9,6 +9,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from minigpt.hyper import HyperConnection
+
 
 class BigramLM(nn.Module):
     """Predicts the next token from the current token only.
@@ -183,6 +185,10 @@ class Block(nn.Module):
         mlp: str = "gelu",
         bias: bool = True,
         rotary: Rotary | None = None,
+        hc: str = "none",
+        hc_streams: int = 4,
+        hc_dynamic: bool = True,
+        layer_id: int = 0,
     ) -> None:
         super().__init__()
         self.residual = residual  # False only for the ablation without skip connections
@@ -192,8 +198,16 @@ class Block(nn.Module):
         if mlp not in ("gelu", "swiglu"):
             raise ValueError(f"unknown mlp {mlp!r}")
         self.mlp = (SwiGLU if mlp == "swiglu" else MLP)(n_embd, dropout, bias)
+        # hyper-connections replace the two residual additions; x is then (B, T, n, C)
+        self.hc_attn = self.hc_mlp = None
+        if hc != "none":
+            self.hc_attn = HyperConnection(n_embd, hc_streams, 2 * layer_id, hc, hc_dynamic)
+            self.hc_mlp = HyperConnection(n_embd, hc_streams, 2 * layer_id + 1, hc, hc_dynamic)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
+        if self.hc_attn is not None:
+            x = self.hc_attn(x, lambda h: self.attn(self.ln1(h)))
+            return self.hc_mlp(x, lambda h: self.mlp(self.ln2(h)))
         if not self.residual:
             return self.mlp(self.ln2(self.attn(self.ln1(x))))
         x = x + self.attn(self.ln1(x))
@@ -215,6 +229,10 @@ class GPTConfig:
     norm: str = "layernorm"  # or "rmsnorm"
     mlp: str = "gelu"  # or "swiglu"
     bias: bool = True  # biases in linear layers and LayerNorm
+    # residual stream: "none" (standard), "hc" (hyper-connections) or "mhc" (manifold-constrained)
+    hc: str = "none"
+    hc_streams: int = 4
+    hc_dynamic: bool = True
 
 
 class GPT(nn.Module):
@@ -228,6 +246,8 @@ class GPT(nn.Module):
         super().__init__()
         self.config = config
         self.tok_emb = nn.Embedding(config.vocab_size, config.n_embd)
+        if config.hc not in ("none", "hc", "mhc"):
+            raise ValueError(f"unknown hc {config.hc!r}")
         if config.pos not in ("learned", "rope"):
             raise ValueError(f"unknown pos {config.pos!r}")
         self.pos_emb = (
@@ -250,8 +270,12 @@ class GPT(nn.Module):
                 config.mlp,
                 config.bias,
                 rotary,
+                config.hc,
+                config.hc_streams,
+                config.hc_dynamic,
+                layer_id=i,
             )
-            for _ in range(config.n_layer)
+            for i in range(config.n_layer)
         )
         self.ln_f = make_norm(config.norm, config.n_embd, config.bias)
         self.lm_head = nn.Linear(config.n_embd, config.vocab_size, bias=False)
@@ -263,6 +287,10 @@ class GPT(nn.Module):
         for name, p in self.named_parameters():
             if name.endswith("proj.weight"):
                 nn.init.normal_(p, std=0.02 / math.sqrt(2 * config.n_layer))
+        # hyper-connections start as their static maps: the dynamic part is zero at init
+        for m in self.modules():
+            if isinstance(m, HyperConnection) and m.dynamic:
+                nn.init.zeros_(m.phi.weight)
 
     @staticmethod
     def _init_weights(module: nn.Module) -> None:
@@ -283,8 +311,12 @@ class GPT(nn.Module):
         if self.pos_emb is not None:
             x = x + self.pos_emb(torch.arange(T, device=idx.device))
         x = self.drop(x)
+        if self.config.hc != "none":  # n copies of the embedding, one per stream
+            x = x.unsqueeze(2).expand(B, T, self.config.hc_streams, x.size(-1)).contiguous()
         for block in self.blocks:
             x = block(x)
+        if self.config.hc != "none":  # streams are summed before the final norm
+            x = x.sum(dim=2)
         logits = self.lm_head(self.ln_f(x))  # (B, T, V)
         loss = None
         if targets is not None:

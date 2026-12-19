@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import dataclasses
+import json
 import math
 import sys
 import time
@@ -26,6 +27,7 @@ import torch
 from tqdm import tqdm
 
 from minigpt import fineweb
+from minigpt.hyper import hc_diagnostics
 from minigpt.logging_utils import RunLogger, git_info
 from minigpt.model import GPT, GPTConfig, generate
 from minigpt.train import autocast, lr_at, make_optimizer
@@ -44,6 +46,9 @@ class TrainConfig:
     norm: str = "layernorm"
     mlp: str = "gelu"
     bias: bool = True
+    hc: str = "none"  # residual stream: "none", "hc" or "mhc" (see minigpt.hyper)
+    hc_streams: int = 4
+    hc_dynamic: bool = True
     # data
     data_dir: str = "data"
     train_shards: int = 10  # 100M tokens each
@@ -164,7 +169,9 @@ def evaluate(model, windows: torch.Tensor, bytes_per_token: torch.Tensor, cfg) -
 
 
 def run_tags(cfg: TrainConfig) -> list[str]:
-    return ["fineweb", cfg.pos, cfg.norm, cfg.mlp, f"L{cfg.n_layer}", f"d{cfg.n_embd}", *cfg.tags]
+    hc = [] if cfg.hc == "none" else [f"{cfg.hc}{cfg.hc_streams}"]
+    shape = [f"L{cfg.n_layer}", f"d{cfg.n_embd}"]
+    return ["fineweb", cfg.pos, cfg.norm, cfg.mlp, *hc, *shape, *cfg.tags]
 
 
 def main() -> None:
@@ -226,6 +233,8 @@ def main() -> None:
             "val_bpb",
             "tokens_per_s",
             "peak_mem_gb",
+            "amax_fwd",
+            "amax_bwd",
             "elapsed_s",
         ],  # fmt: skip
         config={
@@ -252,13 +261,20 @@ def main() -> None:
     bar = tqdm(total=cfg.steps, desc=cfg.run_name, unit="step", dynamic_ncols=True,
                mininterval=1 if sys.stderr.isatty() else 60)  # fmt: skip
     postfix = {}
+    diagnostics = []  # residual-stream statistics at every eval, saved to diagnostics.json
+    diag_idx = val[:4, :-1].to(cfg.device)
     t_start = time.perf_counter()
     for step in range(cfg.steps + 1):
         last = step == cfg.steps
         if step % cfg.eval_interval == 0 or last:
             result = evaluate(train_model, val if last else val_quick, bytes_per_token, cfg)
+            with autocast(cfg):
+                diag = hc_diagnostics(model, diag_idx)
+            diagnostics.append({"step": step, **diag})
+            gains = {k: diag[k] for k in ("amax_fwd", "amax_bwd") if k in diag}
             logger.log(step, tokens=step * cfg.tokens_per_step, val_loss=result["loss"],
-                       val_bpb=result["bpb"], elapsed_s=time.perf_counter() - t_start)  # fmt: skip
+                       val_bpb=result["bpb"], elapsed_s=time.perf_counter() - t_start,
+                       **gains)  # fmt: skip
             note = " (full validation set)" if last else ""
             tqdm.write(f"step {step:5d} | val loss {result['loss']:.4f} "
                        f"| val bpb {result['bpb']:.4f}{note}")  # fmt: skip
@@ -316,6 +332,7 @@ def main() -> None:
         out = generate(model.eval(), prompt, 100, cfg.block_size, temperature=0.8, top_k=50)
     sample = enc.decode(out[0].tolist())
     print("\n--- sample ---\n" + sample)
+    (logger.run_dir / "diagnostics.json").write_text(json.dumps(diagnostics))
     torch.save({"model": model.state_dict(), "config": dataclasses.asdict(cfg)},
                logger.run_dir / "model.pt")  # fmt: skip
     logger.summary(

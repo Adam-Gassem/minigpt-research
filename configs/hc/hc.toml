@@ -1,0 +1,7 @@
+# Hyper-connections (Zhu et al. 2024) on the modern baseline: 4 residual streams with
+# dynamic, unconstrained read / write / mixing maps around every sublayer.
+extends = "../baseline/swiglu.toml"
+hc = "hc"
+hc_streams = 4
+tags = ["hc"]
+wandb_group = "hyper-connections"
