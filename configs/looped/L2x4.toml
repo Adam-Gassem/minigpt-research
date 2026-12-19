@@ -1,0 +1,6 @@
+# 2 blocks applied 4 times: the FLOPs of the 8-block baseline with a quarter of its blocks.
+extends = "../baseline/swiglu.toml"
+n_layer = 2
+n_loop = 4
+tags = ["looped"]
+wandb_group = "looped"

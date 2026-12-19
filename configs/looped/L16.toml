@@ -1,0 +1,6 @@
+# 16 distinct blocks: the FLOPs of L4x4 with every block unshared.
+extends = "../baseline/swiglu.toml"
+n_layer = 16
+n_loop = 1
+tags = ["looped"]
+wandb_group = "looped"

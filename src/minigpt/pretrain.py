@@ -53,6 +53,7 @@ class TrainConfig:
     hc: str = "none"  # residual stream: "none", "hc" or "mhc" (see minigpt.hyper)
     hc_streams: int = 4
     hc_dynamic: bool = True
+    n_loop: int = 1  # apply the block stack n_loop times with shared weights
     # data
     data_dir: str = "data"
     train_shards: int = 10  # 100M tokens each
@@ -134,7 +135,7 @@ def load_config(path: str | Path | None, overrides: list[str] = ()) -> TrainConf
     return cfg
 
 
-def active_params(model: GPT) -> int:
+def active_params(model: torch.nn.Module) -> int:
     """Parameters used per token: an MoE layer runs only k of its E experts."""
     n = sum(p.numel() for p in model.parameters())
     for m in model.modules():
@@ -151,11 +152,16 @@ def flops_per_token(model: GPT, cfg: TrainConfig) -> float:
     query-key pair and dimension for q.k and attn.v, forward and backward: 12 * L * C * T,
     halved by the causal mask (PaLM, appendix B, counts it unmasked). Only active
     parameters count (see active_params); routing and hyper-connection mixing are ignored.
+    A looped model runs its blocks n_loop times, so their weights count n_loop times.
     """
     n = active_params(model)
     if model.pos_emb is not None:
         n -= model.pos_emb.weight.numel()
-    return 6 * n + 6 * cfg.n_layer * cfg.n_embd * cfg.block_size
+    block_params = sum(p.numel() for p in model.blocks.parameters())
+    if cfg.mlp == "moe":
+        block_params = active_params(model.blocks)
+    n += (cfg.n_loop - 1) * block_params
+    return 6 * n + 6 * cfg.n_layer * cfg.n_loop * cfg.n_embd * cfg.block_size
 
 
 @torch.no_grad()
@@ -187,6 +193,8 @@ def run_tags(cfg: TrainConfig) -> list[str]:
     if cfg.mlp == "moe":
         hc.append(f"moe{cfg.moe_experts}k{cfg.moe_top_k}")
     shape = [f"L{cfg.n_layer}", f"d{cfg.n_embd}"]
+    if cfg.n_loop > 1:
+        shape.append(f"loop{cfg.n_loop}")
     return ["fineweb", cfg.pos, cfg.norm, cfg.mlp, *hc, *shape, *cfg.tags]
 
 

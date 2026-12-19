@@ -1,0 +1,6 @@
+# 4 blocks applied twice (shared weights): the FLOPs of the 8-block baseline, the parameters of L4.
+extends = "../baseline/swiglu.toml"
+n_layer = 4
+n_loop = 2
+tags = ["looped"]
+wandb_group = "looped"

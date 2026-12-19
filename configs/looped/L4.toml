@@ -1,0 +1,6 @@
+# 4 distinct blocks, applied once: the parameters of the looped 4-block models.
+extends = "../baseline/swiglu.toml"
+n_layer = 4
+n_loop = 1
+tags = ["looped"]
+wandb_group = "looped"

@@ -252,6 +252,8 @@ class GPTConfig:
     hc: str = "none"
     hc_streams: int = 4
     hc_dynamic: bool = True
+    # looped transformer: the stack of n_layer blocks is applied n_loop times, sharing weights
+    n_loop: int = 1
 
 
 class GPT(nn.Module):
@@ -265,6 +267,8 @@ class GPT(nn.Module):
         super().__init__()
         self.config = config
         self.tok_emb = nn.Embedding(config.vocab_size, config.n_embd)
+        if config.n_loop < 1:
+            raise ValueError(f"n_loop must be >= 1, got {config.n_loop}")
         if config.hc not in ("none", "hc", "mhc"):
             raise ValueError(f"unknown hc {config.hc!r}")
         if config.pos not in ("learned", "rope"):
@@ -305,14 +309,16 @@ class GPT(nn.Module):
         self.lm_head.weight = self.tok_emb.weight
         self.apply(self._init_weights)
         # Each block adds two outputs to the residual stream, so its variance grows with
-        # depth. GPT-2 scales the init of those projections by 1/sqrt(2 * n_layer).
+        # depth. GPT-2 scales the init of those projections by 1/sqrt(2 * n_layer); a looped
+        # model adds n_layer * n_loop times, so the effective depth is used.
+        depth = config.n_layer * config.n_loop
         for name, p in self.named_parameters():
             if name.endswith("proj.weight"):
-                nn.init.normal_(p, std=0.02 / math.sqrt(2 * config.n_layer))
+                nn.init.normal_(p, std=0.02 / math.sqrt(2 * depth))
         # expert down-projections get the same depth-scaled init as the dense ones
         for m in self.modules():
             if isinstance(m, MoE):
-                nn.init.normal_(m.w_proj, std=0.02 / math.sqrt(2 * config.n_layer))
+                nn.init.normal_(m.w_proj, std=0.02 / math.sqrt(2 * depth))
         # hyper-connections start as their static maps: the dynamic part is zero at init
         for m in self.modules():
             if isinstance(m, HyperConnection) and m.dynamic:
@@ -340,8 +346,9 @@ class GPT(nn.Module):
         if self.config.hc != "none":  # n copies of the embedding, one per stream
             x = x.unsqueeze(2).expand(B, T, self.config.hc_streams, x.size(-1)).contiguous()
         aux: list[torch.Tensor] = []
-        for block in self.blocks:
-            x = block(x, aux)
+        for _ in range(self.config.n_loop):
+            for block in self.blocks:
+                x = block(x, aux)
         if self.config.hc != "none":  # streams are summed before the final norm
             x = x.sum(dim=2)
         logits = self.lm_head(self.ln_f(x))  # (B, T, V)
