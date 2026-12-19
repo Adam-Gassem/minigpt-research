@@ -10,6 +10,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from minigpt.hyper import HyperConnection
+from minigpt.moe import MoE
 
 
 class BigramLM(nn.Module):
@@ -146,9 +147,11 @@ class SwiGLU(nn.Module):
     One branch decides, per hidden unit, how much of the other branch passes through.
     """
 
-    def __init__(self, n_embd: int, dropout: float = 0.0, bias: bool = True) -> None:
+    def __init__(
+        self, n_embd: int, dropout: float = 0.0, bias: bool = True, hidden: int = 0
+    ) -> None:
         super().__init__()
-        self.hidden = swiglu_hidden(n_embd)
+        self.hidden = hidden or swiglu_hidden(n_embd)
         self.fc = nn.Linear(n_embd, 2 * self.hidden, bias=bias)  # gate and up in one matmul
         self.proj = nn.Linear(self.hidden, n_embd, bias=bias)
         self.dropout = nn.Dropout(dropout)
@@ -189,29 +192,42 @@ class Block(nn.Module):
         hc_streams: int = 4,
         hc_dynamic: bool = True,
         layer_id: int = 0,
+        mlp_hidden: int = 0,
+        moe_experts: int = 8,
+        moe_top_k: int = 2,
     ) -> None:
         super().__init__()
         self.residual = residual  # False only for the ablation without skip connections
         self.ln1 = make_norm(norm, n_embd, bias)
         self.attn = CausalSelfAttention(n_embd, n_head, dropout, bias, rotary)
         self.ln2 = make_norm(norm, n_embd, bias)
-        if mlp not in ("gelu", "swiglu"):
+        if mlp not in ("gelu", "swiglu", "moe"):
             raise ValueError(f"unknown mlp {mlp!r}")
-        self.mlp = (SwiGLU if mlp == "swiglu" else MLP)(n_embd, dropout, bias)
+        if mlp == "moe":  # experts of width h/k: the FLOPs of one dense SwiGLU of width h
+            hidden = mlp_hidden or swiglu_hidden(n_embd) // moe_top_k
+            self.mlp = MoE(n_embd, hidden, moe_experts, moe_top_k)
+        elif mlp == "swiglu":
+            self.mlp = SwiGLU(n_embd, dropout, bias, mlp_hidden)
+        else:
+            self.mlp = MLP(n_embd, dropout, bias)
         # hyper-connections replace the two residual additions; x is then (B, T, n, C)
         self.hc_attn = self.hc_mlp = None
         if hc != "none":
             self.hc_attn = HyperConnection(n_embd, hc_streams, 2 * layer_id, hc, hc_dynamic)
             self.hc_mlp = HyperConnection(n_embd, hc_streams, 2 * layer_id + 1, hc, hc_dynamic)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def ffn(self, h: torch.Tensor, aux: list | None) -> torch.Tensor:
+        return self.mlp(h, aux) if isinstance(self.mlp, MoE) else self.mlp(h)
+
+    def forward(self, x: torch.Tensor, aux: list | None = None) -> torch.Tensor:
+        """`aux` collects auxiliary losses (MoE load balancing) to add to the training loss."""
         if self.hc_attn is not None:
             x = self.hc_attn(x, lambda h: self.attn(self.ln1(h)))
-            return self.hc_mlp(x, lambda h: self.mlp(self.ln2(h)))
+            return self.hc_mlp(x, lambda h: self.ffn(self.ln2(h), aux))
         if not self.residual:
-            return self.mlp(self.ln2(self.attn(self.ln1(x))))
+            return self.ffn(self.ln2(self.attn(self.ln1(x))), aux)
         x = x + self.attn(self.ln1(x))
-        x = x + self.mlp(self.ln2(x))
+        x = x + self.ffn(self.ln2(x), aux)
         return x
 
 
@@ -227,7 +243,10 @@ class GPTConfig:
     # modern-baseline switches; the defaults are GPT-2's choices
     pos: str = "learned"  # "learned" absolute embeddings or "rope"
     norm: str = "layernorm"  # or "rmsnorm"
-    mlp: str = "gelu"  # or "swiglu"
+    mlp: str = "gelu"  # or "swiglu", or "moe" (SwiGLU experts, see minigpt.moe)
+    mlp_hidden: int = 0  # SwiGLU / expert hidden width; 0 = 8C/3 (dense) or 8C/3/k (experts)
+    moe_experts: int = 8
+    moe_top_k: int = 2
     bias: bool = True  # biases in linear layers and LayerNorm
     # residual stream: "none" (standard), "hc" (hyper-connections) or "mhc" (manifold-constrained)
     hc: str = "none"
@@ -274,6 +293,9 @@ class GPT(nn.Module):
                 config.hc_streams,
                 config.hc_dynamic,
                 layer_id=i,
+                mlp_hidden=config.mlp_hidden,
+                moe_experts=config.moe_experts,
+                moe_top_k=config.moe_top_k,
             )
             for i in range(config.n_layer)
         )
@@ -287,6 +309,10 @@ class GPT(nn.Module):
         for name, p in self.named_parameters():
             if name.endswith("proj.weight"):
                 nn.init.normal_(p, std=0.02 / math.sqrt(2 * config.n_layer))
+        # expert down-projections get the same depth-scaled init as the dense ones
+        for m in self.modules():
+            if isinstance(m, MoE):
+                nn.init.normal_(m.w_proj, std=0.02 / math.sqrt(2 * config.n_layer))
         # hyper-connections start as their static maps: the dynamic part is zero at init
         for m in self.modules():
             if isinstance(m, HyperConnection) and m.dynamic:
@@ -313,14 +339,17 @@ class GPT(nn.Module):
         x = self.drop(x)
         if self.config.hc != "none":  # n copies of the embedding, one per stream
             x = x.unsqueeze(2).expand(B, T, self.config.hc_streams, x.size(-1)).contiguous()
+        aux: list[torch.Tensor] = []
         for block in self.blocks:
-            x = block(x)
+            x = block(x, aux)
         if self.config.hc != "none":  # streams are summed before the final norm
             x = x.sum(dim=2)
         logits = self.lm_head(self.ln_f(x))  # (B, T, V)
         loss = None
         if targets is not None:
             loss = F.cross_entropy(logits.flatten(0, 1).float(), targets.flatten())
+            if aux and self.training:  # only in training: validation losses stay pure
+                loss = loss + sum(aux)
         return logits, loss
 
 

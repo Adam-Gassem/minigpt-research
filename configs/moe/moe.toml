@@ -1,0 +1,9 @@
+# Mixture of experts on the modern baseline: 8 SwiGLU experts of width 704 per layer, top-2
+# routing. Active parameters and FLOPs per token match the dense baseline (one SwiGLU of
+# width 1408); total MLP parameters are 4x larger.
+extends = "../baseline/swiglu.toml"
+mlp = "moe"
+moe_experts = 8
+moe_top_k = 2
+tags = ["moe"]
+wandb_group = "moe"

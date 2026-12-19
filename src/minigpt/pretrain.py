@@ -30,6 +30,7 @@ from minigpt import fineweb
 from minigpt.hyper import hc_diagnostics
 from minigpt.logging_utils import RunLogger, git_info
 from minigpt.model import GPT, GPTConfig, generate
+from minigpt.moe import MoE, moe_diagnostics
 from minigpt.train import autocast, lr_at, make_optimizer
 
 
@@ -46,6 +47,9 @@ class TrainConfig:
     norm: str = "layernorm"
     mlp: str = "gelu"
     bias: bool = True
+    mlp_hidden: int = 0  # 0 = default width (see GPTConfig)
+    moe_experts: int = 8
+    moe_top_k: int = 2
     hc: str = "none"  # residual stream: "none", "hc" or "mhc" (see minigpt.hyper)
     hc_streams: int = 4
     hc_dynamic: bool = True
@@ -130,15 +134,25 @@ def load_config(path: str | Path | None, overrides: list[str] = ()) -> TrainConf
     return cfg
 
 
+def active_params(model: GPT) -> int:
+    """Parameters used per token: an MoE layer runs only k of its E experts."""
+    n = sum(p.numel() for p in model.parameters())
+    for m in model.modules():
+        if isinstance(m, MoE):
+            n -= m.expert_params() * (m.n_experts - m.top_k) // m.n_experts
+    return n
+
+
 def flops_per_token(model: GPT, cfg: TrainConfig) -> float:
     """Training FLOPs per token: 6 per weight (forward + backward) plus attention scores.
 
     The weights counted are those used in matmuls: the tied embedding counts once, as the
     output layer; a position-embedding lookup costs nothing. Attention adds 6 FLOPs per
     query-key pair and dimension for q.k and attn.v, forward and backward: 12 * L * C * T,
-    halved by the causal mask (PaLM, appendix B, counts it unmasked).
+    halved by the causal mask (PaLM, appendix B, counts it unmasked). Only active
+    parameters count (see active_params); routing and hyper-connection mixing are ignored.
     """
-    n = sum(p.numel() for p in model.parameters())
+    n = active_params(model)
     if model.pos_emb is not None:
         n -= model.pos_emb.weight.numel()
     return 6 * n + 6 * cfg.n_layer * cfg.n_embd * cfg.block_size
@@ -170,6 +184,8 @@ def evaluate(model, windows: torch.Tensor, bytes_per_token: torch.Tensor, cfg) -
 
 def run_tags(cfg: TrainConfig) -> list[str]:
     hc = [] if cfg.hc == "none" else [f"{cfg.hc}{cfg.hc_streams}"]
+    if cfg.mlp == "moe":
+        hc.append(f"moe{cfg.moe_experts}k{cfg.moe_top_k}")
     shape = [f"L{cfg.n_layer}", f"d{cfg.n_embd}"]
     return ["fineweb", cfg.pos, cfg.norm, cfg.mlp, *hc, *shape, *cfg.tags]
 
@@ -216,7 +232,8 @@ def main() -> None:
     )
     flops = flops_per_token(model, cfg)
     print(
-        f"run={cfg.run_name} params={n_params:,} (non-embedding {n_params - n_embedding:,}) "
+        f"run={cfg.run_name} params={n_params:,} (non-embedding {n_params - n_embedding:,}, "
+        f"active {active_params(model):,}) "
         f"steps={cfg.steps} tokens/step={cfg.tokens_per_step:,} grad_accum={cfg.grad_accum} "
         f"GFLOPs/token={flops / 1e9:.3f}"
     )
@@ -235,6 +252,8 @@ def main() -> None:
             "peak_mem_gb",
             "amax_fwd",
             "amax_bwd",
+            "moe_max_load",
+            "moe_dropped",
             "elapsed_s",
         ],  # fmt: skip
         config={
@@ -245,6 +264,7 @@ def main() -> None:
             "grad_accum": cfg.grad_accum,
             "n_params": n_params,
             "n_params_non_embedding": n_params - n_embedding,
+            "n_params_active": active_params(model),
             "flops_per_token": flops,
             **git_info(),
         },
@@ -269,9 +289,10 @@ def main() -> None:
         if step % cfg.eval_interval == 0 or last:
             result = evaluate(train_model, val if last else val_quick, bytes_per_token, cfg)
             with autocast(cfg):
-                diag = hc_diagnostics(model, diag_idx)
+                diag = {**hc_diagnostics(model, diag_idx), **moe_diagnostics(model, diag_idx)}
             diagnostics.append({"step": step, **diag})
-            gains = {k: diag[k] for k in ("amax_fwd", "amax_bwd") if k in diag}
+            keys = ("amax_fwd", "amax_bwd", "moe_max_load", "moe_dropped")
+            gains = {k: diag[k] for k in keys if k in diag}
             logger.log(step, tokens=step * cfg.tokens_per_step, val_loss=result["loss"],
                        val_bpb=result["bpb"], elapsed_s=time.perf_counter() - t_start,
                        **gains)  # fmt: skip

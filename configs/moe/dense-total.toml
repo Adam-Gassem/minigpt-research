@@ -1,0 +1,6 @@
+# Dense control with the same total parameters as moe.toml: one SwiGLU of width
+# 4 x 1408 = 5632 per layer, so every parameter is active (4x the MLP FLOPs).
+extends = "../baseline/swiglu.toml"
+mlp_hidden = 5632
+tags = ["moe"]
+wandb_group = "moe"
