@@ -8,6 +8,7 @@
   --accent: light-dark(#2f5bd3, #8aa6ff);
   --accent-soft: light-dark(#dfe7fb, #1f2a4a);
   --neg: light-dark(#d4661c, #f0a060);
+  --c3: light-dark(#138a6a, #5fd1a8);
   --sans: "Inter", system-ui, -apple-system, "Segoe UI", sans-serif;
   --display: "Inter Tight", "Inter", system-ui, sans-serif;
   --serif: "Source Serif 4", Georgia, "Times New Roman", serif;

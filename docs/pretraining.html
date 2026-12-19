@@ -488,6 +488,64 @@
   </figure>
   <div id="sweepRuns"></div>
 
+  <h2 id="results">Results: the modern baseline</h2>
+  <p>With the rate fixed, each row of the ablation trains once on the same 300M tokens, in the same order, from the
+    same seed. Table 3 gives the final scores on the full validation set (10.5M tokens), and Figure 9 shows how
+    the gap to GPT-2's components evolved during training.</p>
+
+  <div class="tablewrap"><table class="res" id="ablationTable"></table></div>
+  <p><b>Table 3.</b> The baseline ablation, 300M tokens per row, one seed. Each row adds one change to the
+    row above it. Δ is the change in validation bits per byte from the previous row (negative is better). Throughput
+    is the median over training on the RTX 4080 SUPER.</p>
+
+  <figure class="wide" id="fig-ablate">
+    <div class="panel">
+      <svg id="ablateChart" class="chart tall" role="img" aria-label="Validation bits per byte relative to GPT-2's components during training"></svg>
+    </div>
+    <figcaption><b>Figure 9.</b> Validation bits per byte of each row minus that of the GPT-2 row, measured on 1M
+      validation tokens every 250 steps (32.8M tokens). Below zero is better than GPT-2's components. The rows differ
+      most early in training and the gap shrinks as both models learn.</figcaption>
+  </figure>
+
+  <p><b>RoPE is the largest change.</b> Replacing learned absolute positions with rotary embeddings gains
+    <span data-k="dRope">0.024</span> bits per byte at the end, and far more early on: after 33M tokens the gap is
+    0.15. A learned position table starts as noise; each of its 1,024 rows has to learn what "position 517" means from
+    the gradients that reach it, and until it has, attention cannot use word order well. RoPE builds relative position
+    into the attention scores from the first step, so there is nothing to learn. Most of that head start is caught
+    up later, but not all of it, which fits the usual finding that RoPE's benefit is largest when data is scarce and
+    persists, smaller, at scale. It also frees the 0.5M parameters of the position table and the part of the residual
+    stream that carried positions.</p>
+
+  <p><b>RMSNorm changes nothing measurable.</b> The difference, <span data-k="dRms">+0.002</span>, is below the
+    noise between seeds (0.007 on Tiny Shakespeare). That is the expected result: Zhang and Sennrich proposed RMSNorm
+    as a cheaper LayerNorm of the same quality, and its gain is speed, not loss. Here even the speed gain vanishes,
+    because <code>torch.compile</code> fuses either normalisation into a single cheap kernel and normalisation is a
+    tiny fraction of the FLOPs. We keep it because every row after it in this study, and most current open models,
+    use it, and because it has one fewer operation to reason about.</p>
+
+  <p><b>SwiGLU gains <span data-k="dSwiglu">0.006</span></b> at the same parameter count, smaller than the gains in
+    Shazeer's paper, and at a <span data-k="swigluSlow">1.7%</span> lower throughput, as its three thinner matrices
+    use the GPU slightly less efficiently than two wide ones.</p>
+
+  <p><b>Together</b> the three changes take the validation score from <span data-k="bpbGpt2">1.297</span> to
+    <span data-k="bpbModern">1.268</span> bits per byte, or <span data-k="dNats">0.089</span> nats per token.
+    Another way to read the gain: the modern row passes the GPT-2 row's final score after
+    <span data-k="crossM">224M</span> tokens, <span data-k="crossPct">76%</span> of the budget. Since a run planned
+    for that many tokens would have finished its learning-rate decay and scored better still, the modern components
+    are worth at least <span data-k="crossX">1.3×</span> the training compute at this scale, for a
+    <span data-k="modernSlow">4%</span> lower throughput. The modern row, RoPE + RMSNorm + SwiGLU, is the baseline
+    every later technique is compared against.</p>
+
+  <figure class="wide" id="fig-ab-samples">
+    <div class="samples">
+      <div><p class="plab">GPT-2's components</p><pre class="sample" id="sampleG2"></pre></div>
+      <div><p class="plab">Modern baseline</p><pre class="sample" id="sampleModern"></pre></div>
+    </div>
+    <figcaption><b>Figure 10.</b> Continuations of "The meaning of life is" after training (100 tokens, temperature
+      0.8, top-k 50, one sample each, not selected). Both are fluent locally and lose the thread within a sentence or
+      two, as expected of 51M-parameter models trained on 300M tokens.</figcaption>
+  </figure>
+
   <h2 id="limits">Limits</h2>
   <p>All runs use one seed. On Tiny Shakespeare two seeds of the same model agreed within 0.007 nats, and Kaplan et al.
     report run-to-run differences of up to 0.05 in loss for small models, so differences of that size between rows

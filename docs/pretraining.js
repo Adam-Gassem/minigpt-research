@@ -97,9 +97,11 @@
       });
       $("speedPara").hidden = false;
     }
-    document.querySelectorAll("[data-k]").forEach((el) => {
-      if (k[el.dataset.k] != null) el.textContent = k[el.dataset.k];
-    });
+    const fillKeys = () =>
+      document.querySelectorAll("[data-k]").forEach((el) => {
+        if (k[el.dataset.k] != null) el.textContent = k[el.dataset.k];
+      });
+    fillKeys();
 
     // ---------- figure 1: tokens ----------
     const tones = [0.16, 0.3, 0.1, 0.24];
@@ -560,6 +562,69 @@
           .map((r) => `<tr><td>${r.mlp === "swiglu" ? "modern set" : "GPT-2"}</td><td>${r.lr}</td><td>${r.final_bpb.toFixed(4)}</td><td>${r.final_loss.toFixed(4)}</td><td>${Math.round(r.wall_time_s / 60)} min</td><td>${r.tokens_per_s ? `${Math.round(r.tokens_per_s / 1e3)}k` : ""}</td></tr>`)
           .join("") +
         `</tbody></table>`;
+
+    // ---------- results: the baseline ablation ----------
+    const ROWS = [
+      ["gpt2", "GPT-2's components", "learned positions, LayerNorm, GELU MLP"],
+      ["rope", "+ RoPE", "rotary instead of learned positions"],
+      ["rmsnorm", "+ RMSNorm", "RMSNorm instead of LayerNorm"],
+      ["swiglu", "+ SwiGLU", "SwiGLU instead of GELU MLP"],
+    ];
+    const abl = Object.fromEntries(
+      ROWS.map(([k]) => [k, finished.find((r) => r.name === `fineweb-${k}-s0` && r.token_budget === 3e8)])
+    );
+    if (ROWS.every(([k]) => abl[k])) {
+      const g = abl.gpt2, m = abl.swiglu;
+      const d = (x) => (x > 0 ? "+" : "−") + Math.abs(x).toFixed(4);
+      $("ablationTable").innerHTML =
+        `<thead><tr><th>Row</th><th>Val bits per byte</th><th>Δ</th><th>Params</th><th>Tokens/s</th><th>Memory</th></tr></thead><tbody>` +
+        ROWS.map(([k, name], i) => {
+          const r = abl[k], prev = i ? abl[ROWS[i - 1][0]] : null;
+          return `<tr${k === "swiglu" ? ' class="hl"' : ""}><td title="${ROWS[i][2]}">${name}</td><td>${r.final_bpb.toFixed(4)}</td><td>${prev ? d(r.final_bpb - prev.final_bpb) : ""}</td><td>${(r.n_params / 1e6).toFixed(1)}M</td><td>${Math.round(r.tokens_per_s / 1e3)}k</td><td>${r.peak_mem_gb.toFixed(1)} GB</td></tr>`;
+        }).join("") + "</tbody>";
+      // the first point at which the modern row is at or below GPT-2's last quick eval
+      const target = g.eval.bpb.at(-2), te = m.eval.tokens, be = m.eval.bpb;
+      let cross = null;
+      for (let i = 1; i < be.length && cross == null; i++)
+        if (be[i] <= target) cross = te[i - 1] + ((target - be[i - 1]) / (be[i] - be[i - 1])) * (te[i] - te[i - 1]);
+      Object.assign(k, {
+        dRope: (abl.gpt2.final_bpb - abl.rope.final_bpb).toFixed(3),
+        dRms: (abl.rmsnorm.final_bpb >= abl.rope.final_bpb ? "+" : "−") + Math.abs(abl.rmsnorm.final_bpb - abl.rope.final_bpb).toFixed(3),
+        dSwiglu: (abl.rmsnorm.final_bpb - abl.swiglu.final_bpb).toFixed(3),
+        swigluSlow: `${((1 - abl.swiglu.tokens_per_s / abl.rmsnorm.tokens_per_s) * 100).toFixed(1)}%`,
+        bpbGpt2: g.final_bpb.toFixed(3),
+        bpbModern: m.final_bpb.toFixed(3),
+        dNats: (g.final_loss - m.final_loss).toFixed(3),
+        modernSlow: `${Math.round((1 - m.tokens_per_s / g.tokens_per_s) * 100)}%`,
+      });
+      if (cross) Object.assign(k, { crossM: human(cross), crossPct: `${Math.round((cross / g.eval.tokens.at(-2)) * 100)}%`, crossX: `${(g.eval.tokens.at(-2) / cross).toFixed(1)}×` });
+      fillKeys();
+      $("sampleG2").textContent = g.sample;
+      $("sampleModern").textContent = m.sample;
+      const COL = { rope: ACC, rmsnorm: "var(--c3)", swiglu: NEG };
+      function drawAblate() {
+        const svg = $("ablateChart"), [w, h] = size(svg);
+        if (!w) return;
+        const l = 56, r = 20, t = 24, b = 34;
+        const xs = g.eval.tokens.slice(1), xmax = g.eval.tokens.at(-1);
+        const series = ["rope", "rmsnorm", "swiglu"].map((key) => [key, abl[key].eval.bpb.slice(1).map((v, i) => v - g.eval.bpb[i + 1])]);
+        const lo = Math.min(...series.flatMap(([, v]) => v)) * 1.08, hi = 0.01;
+        const X = (v) => l + (v / xmax) * (w - l - r), Y = (v) => t + ((hi - v) / (hi - lo)) * (h - t - b);
+        let s = "";
+        for (let v = 0; v >= lo; v -= 0.05) s += hline(l, w - r, Y(v), v === 0 ? 0.35 : 0.08) + txt(l - 6, Y(v) + 4, v === 0 ? "0" : v.toFixed(2).replace("-", "−"), "end");
+        for (const v of [0, 1e8, 2e8, 3e8]) s += txt(X(v), h - 14, v ? human(v) : "0");
+        s += txt(w - r, h - 2, "training tokens", "end", 0.5);
+        s += txt(l, t - 10, "val bpb minus GPT-2 row", "start", 0.55);
+        const names = { rope: "+ RoPE", rmsnorm: "+ RMSNorm", swiglu: "+ SwiGLU (modern)" };
+        series.forEach(([key, v], j) => {
+          s += `<polyline fill="none" stroke="${COL[key]}" stroke-width="2" points="${v.map((y, i) => `${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
+          v.forEach((y, i) => (s += `<circle cx="${X(xs[i])}" cy="${Y(y)}" r="3" fill="${COL[key]}"><title>${names[key]}, ${human(xs[i])} tokens: ${d(y)} bpb</title></circle>`));
+          s += txt(w - r - 4, Y(lo) + 14 + 0 - (2 - j) * 16 - 8, `${names[key]}: ${d(abl[key].final_bpb - g.final_bpb)}`, "end", 0.95, 12, `fill="${COL[key]}"`);
+        });
+        svg.innerHTML = s;
+      }
+      observe($("ablateChart"), drawAblate);
+    }
 
     onTheme(() => {
       drawRope();

@@ -139,7 +139,32 @@ def run_log(run_dir: Path) -> dict | None:
             "loss": [round(float(r["train_loss"]), 4) for r in tr[::5]],
         },
         "sample": summary.get("sample", ""),
+        # fields of the later techniques; runs from before they existed get the defaults
+        "n_layer": config["n_layer"],
+        "n_loop": config.get("n_loop", 1),
+        "hc": config.get("hc", "none"),
+        "mlp_hidden": config.get("mlp_hidden", 0),
+        "moe_experts": config.get("moe_experts", 8),
+        "moe_top_k": config.get("moe_top_k", 2),
+        "n_params": config["n_params"],
+        "n_params_active": config.get("n_params_active", config["n_params"]),
+        "flops_per_token": config["flops_per_token"],
+        "grad_norm": {  # every 5th logged step
+            "tokens": [int(r["tokens"]) for r in tr[::5]],
+            "value": [round(float(r["grad_norm"]), 4) for r in tr[::5]],
+        },
     }
+
+
+def is_baseline_run(run: dict) -> bool:
+    """A run of the four baseline rows (or their sweeps), not of a later technique."""
+    return (
+        run["hc"] == "none"
+        and run["n_loop"] == 1
+        and run["mlp"] in ("gelu", "swiglu")
+        and run["mlp_hidden"] == 0
+        and run["n_layer"] == 8
+    )
 
 
 def pretraining_report(runs_dir: str | Path = "runs", configs: str | Path = "configs") -> dict:
@@ -186,7 +211,7 @@ def pretraining_report(runs_dir: str | Path = "runs", configs: str | Path = "con
         },
         "val": validation_stats(cfg),
         "example": tokenized_example(cfg),
-        "runs": [r for r in runs if r is not None],
+        "runs": [r for r in runs if r is not None and is_baseline_run(r)],
         "ln_vocab": math.log(cfg.vocab_size),
     }
 
