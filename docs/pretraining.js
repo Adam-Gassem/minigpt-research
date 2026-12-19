@@ -512,26 +512,28 @@
     observe($("isoChart"), drawIso);
 
     // ---------- figure 8: learning-rate predictions and sweep ----------
+    const CHOSEN_LR = 3e-3; // rate of the 300M-token ablation rows (TrainConfig default)
     function drawLR() {
       const svg = $("lrChart"), [w, h] = size(svg);
       if (!w) return;
-      const lo = Math.log10(3e-4), hi = Math.log10(1.2e-2), l = 52, r = 16, t = 56, b = 34;
+      const lo = Math.log10(3e-4), hi = Math.log10(w < 560 ? 2.4e-2 : 1.8e-2), l = 52, r = 16, t = 56, b = 34;
       const X = (v) => l + ((Math.log10(v) - lo) / (hi - lo)) * (w - l - r);
       let s = "";
       for (const v of [3e-4, 1e-3, 3e-3, 1e-2]) s += vline(X(v), t - 6, h - b) + txt(X(v), h - 14, sci(v, 0).replace("1 × ", ""));
       s += txt(w - r, h - 3, "peak learning rate (log scale)", "end", 0.5);
-      for (const v of [1e-3, 2e-3, 4e-3]) s += `<rect x="${X(v) - 9}" y="${t - 6}" width="18" height="${h - b - t + 6}" rx="3" fill="${ACC}" fill-opacity="0.08"/>`;
+      const grid = sweep.length ? [...new Set(sweep.map((r) => r.lr))] : [1e-3, 2e-3, 4e-3];
+      for (const v of grid) s += `<rect x="${X(v) - 9}" y="${t - 6}" width="18" height="${h - b - t + 6}" rx="3" fill="${ACC}" fill-opacity="0.08"/>`;
       const labels = [["Kaplan", pred.kaplan], ["DeepSeek", pred.deepseek], ["Bjorck", pred.bjorck]];
       labels.forEach(([name, v], i) => {
         s += `<line x1="${X(v)}" x2="${X(v)}" y1="${8 + i * 15 + 4}" y2="${h - b}" stroke="currentColor" stroke-opacity="0.45" stroke-dasharray="2 3"/>`;
         s += txt(X(v) + 5, 8 + i * 15 + 10, `${name} ${sci(v)}`, "start", 0.75, 11);
       });
       if (sweep.length) {
-        const ys = sweep.map((r) => r.final_bpb), ymin = Math.min(...ys) - 0.01, ymax = Math.max(...ys) + 0.01;
+        const ys = sweep.map((r) => r.final_bpb), pad = (Math.max(...ys) - Math.min(...ys)) * 0.08, ymin = Math.min(...ys) - pad, ymax = Math.max(...ys) + pad;
         const Y = (v) => t + (1 - (v - ymin) / (ymax - ymin)) * (h - t - b);
         const step = (ymax - ymin) / 4;
         for (let i = 0; i <= 4; i++) s += hline(l, w - r, Y(ymin + i * step)) + txt(l - 6, Y(ymin + i * step) + 4, (ymin + i * step).toFixed(3), "end");
-        for (const [mlp, col, name] of [["gelu", ACC, "GPT-2 components"], ["swiglu", NEG, "modern set"]]) {
+        for (const [mlp, col, name] of [["gelu", ACC, w < 560 ? "GPT-2" : "GPT-2 components"], ["swiglu", NEG, w < 560 ? "modern" : "modern set"]]) {
           const pts = sweep.filter((r) => r.mlp === mlp).sort((a, b2) => a.lr - b2.lr);
           if (!pts.length) continue;
           s += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${pts.map((r) => `${X(r.lr).toFixed(1)},${Y(r.final_bpb).toFixed(1)}`).join(" ")}"/>`;
@@ -540,6 +542,9 @@
           s += txt(X(last.lr) + 8, Y(last.final_bpb) + 4, name, "start", 0.9, 12, `fill="${col}"`);
         }
         s += txt(l, t - 14, "val bits per byte, 100M tokens", "start", 0.55);
+        const xc = X(CHOSEN_LR);
+        s += `<line x1="${xc}" x2="${xc}" y1="${t - 6}" y2="${h - b}" stroke="currentColor" stroke-width="1.6"/>`;
+        s += txt(xc - 5, t + 8, `300M runs: ${sci(CHOSEN_LR, 0)}`, "end", 0.85, 11);
       } else {
         s += txt((l + w - r) / 2, (t + h - b) / 2, "sweep results appear here as runs finish", "middle", 0.45, 13);
       }

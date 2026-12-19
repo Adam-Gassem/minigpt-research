@@ -453,13 +453,38 @@
     them almost certainly do too. Each sweep run is 100M tokens, a third of a real run, and the horizon law above says
     how to correct for that.</p>
 
+  <p><b>Result.</b> Both rows improved all the way to <span class="m">$4 \times 10^{-3}$</span>, the edge of the grid, so
+    we extended it to <span class="m">$8 \times 10^{-3}$</span>. That rate is clearly worse for both rows
+    (+0.14 and +0.10 bits per byte against <span class="m">$4 \times 10^{-3}$</span>). Neither run diverged or spiked;
+    the gradient norms were about twice as large and training simply ended at a worse point, the noisy regime from the
+    quadratic picture rather than the unstable one. A parabola in <span class="m">$\log \eta$</span> through the three
+    best points puts the 100M-token optimum at <span class="m">$3.2 \times 10^{-3}$</span> for GPT-2's components and
+    <span class="m">$3.0 \times 10^{-3}$</span> for the modern set. The two rows agree to within 7%, so one rate serves
+    all four rows of the ablation. The horizon law scales the optimum by
+    <span class="m">$3^{-0.32} \approx 0.70$</span> for a run three times longer, giving
+    <span class="m">$2.1 \times 10^{-3}$</span>. The four 300M-token rows were started before the sweep was extended and
+    use our earlier default, <span class="m">$\eta = 3 \times 10^{-3}$</span>: the optimum measured at 100M tokens, and
+    1.4× above the corrected value. If the horizon law holds, the parabolas put the cost of that offset at about 0.02
+    bits per byte for GPT-2's components and 0.01 for the modern set. The cost is similar for every row, so it should mostly
+    cancel when rows are compared, but differences of about 0.01 between rows should not be over-read.
+    Of the three predictions, DeepSeek's (<span class="m">$2.5 \times 10^{-3}$</span>) is closest. Kaplan's is about
+    2.5× too small, which the horizon law would predict: it was fitted on runs of
+    <span class="m">$2.5 \times 10^{5}$</span> steps, about a hundred times longer than ours.</p>
+
+  <p>The curves also say how much the rate matters. On GPT-2's components, a factor of two below the best grid point costs
+    0.03 bits per byte and a factor of four costs 0.11; a factor of two above costs 0.14. The modern set beats GPT-2's
+    components by 0.07 to 0.12 bits per byte at every rate, so this ordering does not depend on the rate. But a
+    difference of a few hundredths between two rows tuned at different rates would be a tuning artefact, not a property
+    of the architecture.</p>
+
   <figure class="wide" id="fig-lr">
     <div class="panel">
       <svg id="lrChart" class="chart tall" role="img" aria-label="Predicted best learning rates and sweep results"></svg>
     </div>
     <figcaption><b>Figure 8.</b> The horizontal axis is the learning rate, on a log scale. Grey ticks: the three
-      predictions above for a 300M-token run. Shaded columns: our sweep grid. Points, when present: the final validation
-      bits per byte of each finished 100M-token sweep run, for GPT-2's components and the modern set.</figcaption>
+      predictions above for a 300M-token run. Shaded columns: our sweep grid. Points: the final validation bits per byte of
+      each 100M-token sweep run, for GPT-2's components and the modern set. Solid line: the rate used for the
+      300M-token runs; the horizon law would put the 300M optimum near 2.1 × 10⁻³.</figcaption>
   </figure>
   <div id="sweepRuns"></div>
 
