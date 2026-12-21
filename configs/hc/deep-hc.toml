@@ -1,0 +1,4 @@
+# Depth study with hyper-connections (4 streams, unconstrained).
+extends = "deep-base.toml"
+hc = "hc"
+hc_streams = 4

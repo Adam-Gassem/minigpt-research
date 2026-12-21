@@ -1,0 +1,9 @@
+# Depth study: 24 blocks (48 sublayers) at width 256, standard residual. Narrower than the
+# 8-block models to keep the cost near theirs; the composite residual map multiplies 48
+# mixing matrices here instead of 16, which is where unconstrained HC should drift.
+extends = "../baseline/swiglu.toml"
+n_layer = 24
+n_embd = 256
+n_head = 4
+tags = ["hc", "deep"]
+wandb_group = "hyper-connections"

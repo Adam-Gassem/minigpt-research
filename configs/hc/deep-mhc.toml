@@ -1,0 +1,4 @@
+# Depth study with manifold-constrained hyper-connections.
+extends = "deep-base.toml"
+hc = "mhc"
+hc_streams = 4
