@@ -75,11 +75,13 @@ def evaluate(model, path: Path, device: str, limit: int | None = None) -> dict:
 
     enc = tiktoken.get_encoding("gpt2")
     model.eval()
+    amp = dict(device_type=device.split(":")[0], dtype=torch.bfloat16,
+               enabled=device.startswith("cuda"))  # fmt: skip
     correct = total = 0
     with open(path) as f:
         for line in f:
             tokens, mask, label = render(json.loads(line), enc)
-            with torch.autocast(device.split(":")[0], torch.bfloat16, enabled=device.startswith("cuda")):
+            with torch.autocast(**amp):
                 correct += predict(model, tokens.to(device), mask.to(device)) == label
             total += 1
             if limit and total >= limit:
