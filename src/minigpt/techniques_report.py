@@ -92,13 +92,20 @@ def posttrain_log(run_dir: Path) -> dict | None:
         "final_eval_acc_t1": summary["final_eval_acc_t1"],
         "wall_time_s": summary["wall_time_s"],
         "examples": summary["examples"],
-        "eval": {"step": [int(r["step"]) for r in ev], "acc": col(ev, "eval_acc"),
-                 "acc_t1": col(ev, "eval_acc_t1")},  # fmt: skip
-        "train": {"step": [int(r["step"]) for r in tr], "loss": col(tr, "loss"),
-                  "reward": col(tr, "train_reward"), "kl": col(tr, "kl"),
-                  "margin": col(tr, "margin"),
-                  "chosen_shift": col(tr, "chosen_shift") if "chosen_shift" in tr[0] else None,
-                  "rejected_shift": col(tr, "rejected_shift") if "rejected_shift" in tr[0] else None},  # fmt: skip
+        "eval": {
+            "step": [int(r["step"]) for r in ev],
+            "acc": col(ev, "eval_acc"),
+            "acc_t1": col(ev, "eval_acc_t1"),
+        },  # fmt: skip
+        "train": {
+            "step": [int(r["step"]) for r in tr],
+            "loss": col(tr, "loss"),
+            "reward": col(tr, "train_reward"),
+            "kl": col(tr, "kl"),
+            "margin": col(tr, "margin"),
+            "chosen_shift": col(tr, "chosen_shift") if "chosen_shift" in tr[0] else None,
+            "rejected_shift": col(tr, "rejected_shift") if "rejected_shift" in tr[0] else None,
+        },  # fmt: skip
     }
 
 
