@@ -112,3 +112,11 @@ def test_residual_gain_is_exact_under_autocast():
     with torch.autocast("cpu", dtype=torch.bfloat16):
         g = residual_gain([ds] * 16)
     assert g["amax_fwd"] == pytest.approx(1.0, abs=1e-4)
+
+
+def test_sinkhorn_is_finite_for_extreme_logits():
+    # a row spread over more than float32's exp range made the plain iteration divide 0 by 0
+    z = torch.tensor([[-150.0, -150.0, -150.0], [0.0, 1.0, 2.0], [0.0, 0.0, 0.0]])
+    m = sinkhorn(z)
+    assert torch.isfinite(m).all()
+    assert torch.allclose(m.sum(-2), torch.ones(3), atol=1e-5)

@@ -32,17 +32,20 @@ import torch.nn as nn
 def sinkhorn(logits: torch.Tensor, iters: int = 20) -> torch.Tensor:
     """Project (..., n, n) logits onto doubly stochastic matrices (Sinkhorn & Knopp 1967).
 
-    exp() makes every entry positive; alternately dividing by row sums and column sums
-    converges to the doubly stochastic matrix closest to it in KL divergence. Columns sum to
-    1 exactly after the last step, rows up to the remaining error. Runs in float32 (or
-    float64 if given).
+    Exponentiating makes every entry positive; alternately dividing by row sums and column
+    sums converges to the doubly stochastic matrix closest to it in KL divergence. Columns
+    sum to 1 exactly after the last step, rows up to the remaining error, which grows when
+    the logits are far apart and the iteration converges slowly.
+
+    The iteration runs in the log domain (subtracting log-sum-exps instead of dividing by
+    sums): in the plain form, a row whose logits spread by more than ~88 underflows to all
+    zeros in float32 and the division gives NaN. Runs in float32 (or float64 if given).
     """
     z = logits if logits.dtype == torch.float64 else logits.float()
-    m = torch.exp(z - z.amax(dim=(-2, -1), keepdim=True))
     for _ in range(iters):
-        m = m / m.sum(dim=-1, keepdim=True)
-        m = m / m.sum(dim=-2, keepdim=True)
-    return m
+        z = z - torch.logsumexp(z, dim=-1, keepdim=True)
+        z = z - torch.logsumexp(z, dim=-2, keepdim=True)
+    return torch.exp(z)
 
 
 def no_decay(p: nn.Parameter) -> nn.Parameter:
