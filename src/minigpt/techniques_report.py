@@ -63,6 +63,45 @@ def checkpoint_diagnostics(run_dir: Path) -> dict | None:
     return {"step": [cfg.steps], "block_rms": [[round(v, 4) for v in d["block_rms"]]]}
 
 
+def posttrain_log(run_dir: Path) -> dict | None:
+    """Accuracy curves and training signals of one post-training run, or None if unfinished."""
+    if not (run_dir / "summary.json").exists():
+        return None
+    import csv
+
+    config = json.loads((run_dir / "config.json").read_text())
+    summary = json.loads((run_dir / "summary.json").read_text())
+    rows = list(csv.DictReader(open(run_dir / "metrics.csv")))
+    ev = [r for r in rows if r["eval_acc"]]
+    tr = [r for r in rows if r["loss"]]
+    col = lambda rs, k: [round(float(r[k]), 5) if r[k] else None for r in rs]  # noqa: E731
+    return {
+        "name": run_dir.name,
+        "mode": config["mode"],
+        "init": config["init"],
+        "lr": config["lr"],
+        "steps": config["steps"],
+        "batch_size": config["batch_size"],
+        "group": config.get("group"),
+        "beta": config.get("beta"),
+        "dpo_nll": config.get("dpo_nll", 0.0),
+        "kl_beta": config.get("kl_beta"),
+        "dpo_pairs": config.get("dpo_pairs"),
+        "dpo_sample_accuracy": config.get("dpo_sample_accuracy"),
+        "final_eval_acc": summary["final_eval_acc"],
+        "final_eval_acc_t1": summary["final_eval_acc_t1"],
+        "wall_time_s": summary["wall_time_s"],
+        "examples": summary["examples"],
+        "eval": {"step": [int(r["step"]) for r in ev], "acc": col(ev, "eval_acc"),
+                 "acc_t1": col(ev, "eval_acc_t1")},  # fmt: skip
+        "train": {"step": [int(r["step"]) for r in tr], "loss": col(tr, "loss"),
+                  "reward": col(tr, "train_reward"), "kl": col(tr, "kl"),
+                  "margin": col(tr, "margin"),
+                  "chosen_shift": col(tr, "chosen_shift") if "chosen_shift" in tr[0] else None,
+                  "rejected_shift": col(tr, "rejected_shift") if "rejected_shift" in tr[0] else None},  # fmt: skip
+    }
+
+
 def techniques_report(runs_dir: str | Path = "runs") -> dict:
     runs = []
     for d in sorted(Path(runs_dir).glob("fineweb-*")):
@@ -74,7 +113,8 @@ def techniques_report(runs_dir: str | Path = "runs") -> dict:
             log["diagnostics"] = checkpoint_diagnostics(d)
         log["wandb_group"] = json.loads((d / "config.json").read_text()).get("wandb_group", "")
         runs.append(log)
-    return {"baseline": BASELINE, "runs": runs}
+    post = [posttrain_log(d) for d in sorted(Path(runs_dir).glob("post-*")) if d.is_dir()]
+    return {"baseline": BASELINE, "runs": runs, "posttrain": [p for p in post if p]}
 
 
 if __name__ == "__main__":

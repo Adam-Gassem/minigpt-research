@@ -226,6 +226,7 @@ class PostConfig:
     train_problems: int = 20000  # SFT: size of the training set (examples repeat across epochs)
     # DPO
     beta: float = 0.1
+    dpo_nll: float = 0.0  # weight of an NLL term on the chosen answer (RPO, Pang et al. 2024)
     dpo_prompts: int = 4000  # prompts sampled to build preference pairs
     dpo_samples: int = 8
     # GRPO
@@ -317,6 +318,8 @@ def main(argv: list[str] | None = None) -> None:
             "grad_norm",
             "train_reward",
             "margin",
+            "chosen_shift",
+            "rejected_shift",
             "kl",
             "eval_acc",
             "eval_acc_t1",
@@ -366,10 +369,15 @@ def main(argv: list[str] | None = None) -> None:
                     ref_r = (token_logprobs(ref, prompts, rejected) * mr).sum(1)
             losses, margin = dpo_loss(pi_c, pi_r, ref_c, ref_r, cfg.beta)
             loss = losses.mean()
+            if cfg.dpo_nll:  # keep the chosen answers likely, not just likelier than the rejected
+                loss = loss + cfg.dpo_nll * (-pi_c / mc.sum(1)).mean()
             loss.backward()
             metrics = {
                 "margin": margin.mean().item(),
                 "train_reward": (margin > 0).float().mean().item(),
+                # how far the policy moved each answer's log-probability from the reference
+                "chosen_shift": (pi_c - ref_c).mean().item(),
+                "rejected_shift": (pi_r - ref_r).mean().item(),
             }
         else:  # grpo
             batch = rng.sample(train_set, cfg.batch_size)
