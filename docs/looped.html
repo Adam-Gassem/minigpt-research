@@ -1,0 +1,205 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Looped transformers: compute without parameters</title>
+<meta name="description" content="Part six of building a GPT from scratch: reusing the same transformer blocks several times, and separating what extra depth buys through compute from what it buys through parameters.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="transformer.html">Transformer</a>
+      <a href="pretraining.html">Scaling up</a>
+      <a href="hyper.html">Hyper-connections</a>
+      <a href="moe.html">Experts</a>
+      <a href="posttrain.html">Post-training</a>
+      <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#question">Two kinds of size</a></li>
+    <li><a href="#loop">Looping a block</a></li>
+    <li><a href="#why">Why it might work</a></li>
+    <li><a href="#design">The experiment</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#frontier">Compute or parameters</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 6</p>
+    <h1>Looped transformers: compute without parameters</h1>
+    <p class="sub">A deeper transformer has more parameters and does more computation per token, and the two are
+      normally impossible to tell apart. Running the same blocks several times separates them: the compute grows,
+      the parameters do not. We train looped and unlooped models of matched parameters and matched FLOPs to see
+      which of the two depth is really buying.</p>
+    <p class="byline">Adam Gassem · December 31, 2026 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <section class="summary" id="summary">
+    <p>A looped transformer applies the same blocks several times, which buys depth, and compute, without new
+      parameters. We trained 4 distinct blocks applied once, twice and four times, and compared them with unshared
+      models of the same compute. Looping helps, but only a little: a second pass through 4 blocks improves validation
+      loss by 0.007 bits per byte, while the 8-block model of the same compute improves by 0.030. Four passes recover
+      27% of what 16 distinct blocks gain. Parameters, not compute, set the loss here. 2 blocks looped 4 times are
+      worse than 4 blocks applied once, despite 37% more compute. At this scale, compute spent on
+      reapplying weights is compute mostly wasted.</p>
+  </section>
+
+  <h2 id="question">Two kinds of size</h2>
+  <p>Scaling laws are written in terms of parameters <span class="m">$N$</span> and training tokens
+    <span class="m">$D$</span>, with compute <span class="m">$C \approx 6ND$</span>. That formula ties compute per
+    token to parameters: every weight does one multiply-add per token, forward. Part 5 broke the tie in one direction,
+    with a mixture of experts that has more parameters than it uses per token. Looping breaks it in the other: a
+    model that uses each parameter several times per token, and so does more computation than its size suggests.
+    Whether that helps says something about what depth is for. If a deeper model is better mainly because it can
+    apply more sequential steps of processing, a looped model should recover much of the gain. If it is better
+    mainly because it can store more, looping cannot help: reusing weights adds steps but no storage.</p>
+
+  <h2 id="loop">Looping a block</h2>
+  <p>A transformer with blocks <span class="m">$B_1, \dots, B_L$</span> computes
+    <span class="m">$x \mapsto B_L(\cdots B_1(x))$</span>. A looped transformer applies the same stack
+    <span class="m">$R$</span> times:</p>
+  <div class="eq">$$x^{(r+1)} = B_L\big(\cdots B_1(x^{(r)})\big), \qquad r = 0, \dots, R-1,$$</div>
+  <p>with <span class="m">$x^{(0)}$</span> the embedding and the output read from <span class="m">$x^{(R)}$</span>. It
+    has the parameters of an <span class="m">$L$</span>-block model and the compute and sequential depth of an
+    <span class="m">$LR$</span>-block model. Unrolled, it is an <span class="m">$LR$</span>-block transformer whose
+    blocks are constrained to repeat with period <span class="m">$L$</span>; gradients from every repetition
+    accumulate into the shared weights. We write <code>L4×2</code> for 4 distinct blocks applied twice.</p>
+
+  <figure class="wide" id="fig-diagram">
+    <div class="panel">
+      <svg id="loopDiagram" class="chart" role="img" aria-label="Diagram of unshared and looped block stacks"></svg>
+    </div>
+    <figcaption><b>Figure 1.</b> Three models with 8 block applications per token. Left: the baseline, 8 distinct
+      blocks. Middle: 4 blocks applied twice. Right: 2 blocks applied four times. Blocks of the same colour share their
+      weights. All three cost the same FLOPs per token; the looped ones have half and a quarter of the block
+      parameters.</figcaption>
+  </figure>
+
+  <p>Two details follow from the unrolled view. First, the output projections of each block are initialised with
+    standard deviation scaled by <span class="m">$1/\sqrt{2 \cdot LR}$</span>, the effective depth, rather than
+    <span class="m">$1/\sqrt{2L}$</span>: a looped model adds <span class="m">$2LR$</span> outputs to the residual
+    stream, and the scaling exists to keep that sum's variance independent of depth. Second, the FLOP count multiplies
+    the block parameters by <span class="m">$R$</span>, while the embedding and output layer count once.</p>
+
+  <h2 id="why">Why it might work</h2>
+  <p>Weight sharing across depth is an old idea. The Universal Transformer (Dehghani et al., 2018) applied one block
+    repeatedly with a learned halting rule; ALBERT (Lan et al., 2019) shared all layers of BERT to cut its
+    parameters by an order of magnitude at a modest cost in accuracy. More recently, looped transformers have been
+    shown to implement iterative algorithms in their forward pass, and Saunshi et al. (2025) found that on reasoning
+    tasks a <span class="m">$k$</span>-layer model looped <span class="m">$L$</span> times nearly matches a
+    <span class="m">$kL$</span>-layer model, and they report a dichotomy between reasoning, where looping helps, and
+    memorisation. Geiping et al. (2025) trained a 3.5B-parameter recurrent-depth model on 800B tokens that improves
+    as more loops are run at test time.</p>
+  <p>The residual view from Part 4 suggests why repeated blocks can be useful: each block reads the stream and writes
+    a correction to it. Applying the same correction function twice is a second step of refinement, the way a
+    fixed-point iteration improves with each step. What a shared block cannot do is specialise: in an unshared model,
+    early blocks learn to build features (which token is this, what came before) and late blocks to use them for
+    prediction, and a single repeated block has to do both.</p>
+  <p>Language modelling at this scale is largely memorisation of statistics: which words follow which, facts, common
+    phrases. Allen-Zhu and Li measured that language models store about 2 bits of knowledge per parameter, a capacity
+    set by parameters, not by compute. That argument predicts that looping recovers only part of the gain from depth.
+    The experiment measures how much.</p>
+
+  <h2 id="design">The experiment</h2>
+  <p>All models use the modern baseline's components, width, learning rate and data; only the number of distinct
+    blocks and the number of loops change.</p>
+  <div class="tablewrap"><table class="res" id="designTable"></table></div>
+  <p><b>Table 1.</b> The five new models and the baseline. Two comparisons isolate the two kinds of size: at fixed
+    parameters (L4, L4×2, L4×4) only compute changes; at fixed compute (L8 against L4×2 and L2×4, L16 against L4×4)
+    only parameters change.</p>
+
+  <h2 id="results">Results</h2>
+  <div class="tablewrap"><table class="res" id="loopTable"></table></div>
+  <p><b>Table 2.</b> Final validation bits per byte on the full 10.5M-token validation set, 300M training tokens per
+    model, one seed. Block parameters exclude the 25.8M of the shared token embedding and output layer.</p>
+  <p>Read Table 2 in two directions. At fixed parameters (the three L4 rows), each doubling of the loops improves
+    the loss by 0.007 to 0.008 bits per byte. At fixed compute, replacing distinct blocks by repeats costs much more:
+    L4×2 is 0.024 worse than L8, L4×4 is 0.042 worse than L16, and L2×4 is 0.046 worse than L8. So the gain from
+    depth is mostly a gain from parameters: going from 4 to 8 blocks, a looped model gets 23% of the improvement and
+    an unshared model all of it; from 4 to 16 blocks, 27%.</p>
+  <p>Looping also changes how training starts. After 250 steps L4×2 is 0.09 bits per byte <em>behind</em> the
+    unlooped L4, and its gradient norm spikes to 3.5 in the first few hundred steps, against at most 0.37 for L4. A
+    shared block receives gradient from every pass, so its effective step is larger; we scale its initialisation
+    for the full depth but use the same learning rate. L4×2 overtakes L4 only between steps 750 and 1,000 (100M to 130M tokens).
+    The comparisons above use final losses; a learning rate tuned for looped models might shift them somewhat, but
+    not enough to close gaps three to six times the size of the gain.</p>
+
+  <h2 id="frontier">Compute or parameters</h2>
+  <figure class="wide" id="fig-frontier">
+    <div class="panel">
+      <svg id="frontierChart" class="chart tall" role="img" aria-label="Validation bits per byte against FLOPs per token for looped and unlooped models"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> Final validation bits per byte against training FLOPs per token. Blue: unshared
+      models (every block distinct), whose parameters grow with compute. Orange: models with 4 distinct blocks, looped
+      1, 2 and 4 times, whose parameters stay fixed. Green: 2 blocks looped 4 times. A looped point close to the blue
+      line at the same FLOPs means compute alone buys most of the gain from depth; a point close to its unlooped start
+      means it buys little.</figcaption>
+  </figure>
+  <p>Figure 2 puts both kinds of size on one picture. The unshared models (blue) fall steeply as compute grows,
+    because their parameters grow with it. The looped models (orange) start at the same point and fall at about a
+    quarter of the slope, because only their compute grows. The green point is the clearest case: 2 blocks looped 4
+    times use the same compute as the baseline and 37% more than L4, yet they are the worst model in the study. The
+    same block applied again is not a new block. This is what the memorisation argument predicted: language-model
+    loss at this scale depends on how many facts and statistics the weights can hold, and looping adds none. Looping
+    does save memory for parameters, but little else. L4×2 runs at the baseline's speed (193k against 192k tokens per
+    second) and needs nearly the same memory (8.0 against 8.2 GB), because activation memory scales with the number
+    of block applications, not with the number of distinct blocks.</p>
+
+  <h2 id="limits">Limits</h2>
+  <p>One seed per model, the baseline's learning rate for every model, and a single width. Our looped models are the
+    plainest version: no input re-injection at each loop, no loop-index embedding, a fixed number of loops in
+    training and evaluation. Recurrent-depth models that inject the input at every step and vary the number of loops
+    during training can be run with more loops at test time; ours cannot. Language-model loss is one task, and the
+    literature suggests looping helps reasoning more than it helps the memorisation that dominates it.</p>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <div class="cmd"><pre id="cmd"><code>for c in L4 L4x2 L2x4 L4x4 L16; do
+  uv run python -m minigpt.pretrain configs/looped/$c.toml --wandb
+done
+uv run python -m minigpt.techniques_report
+uv run pytest tests/test_looped.py</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>M. Dehghani et al. <a href="https://arxiv.org/abs/1807.03819">Universal transformers</a>, 2018.</li>
+    <li>Z. Lan et al. <a href="https://arxiv.org/abs/1909.11942">ALBERT: a lite BERT for self-supervised learning of language representations</a>, 2019.</li>
+    <li>A. Giannou et al. <a href="https://arxiv.org/abs/2301.13196">Looped transformers as programmable computers</a>, 2023.</li>
+    <li>N. Saunshi et al. <a href="https://arxiv.org/abs/2502.17416">Reasoning with latent thoughts: on the power of looped transformers</a>, 2025.</li>
+    <li>J. Geiping et al. <a href="https://arxiv.org/abs/2502.05171">Scaling up test-time compute with latent reasoning: a recurrent depth approach</a>, 2025.</li>
+    <li>Z. Allen-Zhu and Y. Li. <a href="https://arxiv.org/abs/2404.05405">Physics of language models: part 3.3, knowledge capacity scaling laws</a>, 2024.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="looped.js"></script>
+</body>
+</html>
