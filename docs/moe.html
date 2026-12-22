@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mixture of experts: more parameters, same compute</title>
+<meta name="description" content="Part five of building a GPT from scratch: sparse mixture-of-experts layers, top-k routing, load balancing and capacity, and a comparison with dense models matched on compute and on parameters.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="transformer.html">Transformer</a>
+      <a href="pretraining.html">Scaling up</a>
+      <a href="hyper.html">Hyper-connections</a>
+      <a href="moe.html" aria-current="page">Experts</a>
+      <a href="posttrain.html">Post-training</a>
+      <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#idea">Conditional computation</a></li>
+    <li><a href="#routing">Top-k routing</a></li>
+    <li><a href="#collapse">Routing collapse</a></li>
+    <li><a href="#capacity">Capacity</a></li>
+    <li><a href="#fair">A fair comparison</a></li>
+    <li><a href="#impl">Implementation</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#experts">What the router learned</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 5</p>
+    <h1>Mixture of experts: more parameters, same compute</h1>
+    <p class="sub">A dense transformer uses every weight for every token. A mixture-of-experts layer holds many MLPs
+      and sends each token through only a few of them, so the model can have several times more parameters at the same
+      cost per token. We build one, make its routing stable, and ask what the extra parameters are worth at 50M active
+      parameters.</p>
+    <p class="byline">Adam Gassem · December 31, 2026 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <section class="summary" id="summary">
+    <p>Replacing each MLP of the modern baseline with 8 experts, of which each token uses 2, doubles the
+      parameters to 103M at the same compute per token. On 300M tokens it improves validation loss from 1.2683 to
+      1.2490 bits per byte. A dense model with all 103M parameters active, which costs 1.9× the FLOPs per token,
+      reaches 1.2491: the same, to the fourth decimal. At this scale the sparse model loses nothing to the dense model
+      of its full size, while running 48% faster. Against the baseline it costs 17% of throughput and 1.8 GB of
+      memory, and the router stays balanced, with almost no dropped tokens, throughout training.</p>
+  </section>
+
+  <h2 id="idea">Conditional computation</h2>
+  <p>In our baseline the MLPs hold <span data-k="mlpShare">two thirds</span> of the non-embedding parameters, and every
+    token passes through all of them. Scaling laws say loss falls with parameters, but in a dense model parameters
+    and compute per token grow together: a model twice as large costs twice as much per token, for training and for
+    every token it ever generates. Not every token needs every weight, though: the knowledge needed to continue
+    a recipe and the knowledge needed to continue Python code have little in common. A mixture of experts (MoE)
+    exploits this by making computation conditional on the input.</p>
+  <p>An MoE layer replaces the MLP with <span class="m">$E$</span> expert MLPs and a <em>router</em>, a linear map
+    from the token's hidden vector to <span class="m">$E$</span> scores. Each token goes through only its
+    <span class="m">$k$</span> highest-scoring experts. Total parameters grow with <span class="m">$E$</span>; compute
+    per token grows only with <span class="m">$k$</span>. The idea goes back to Jacobs et al. in 1991; Shazeer et al.
+    made it work in large networks in 2017, and today most frontier open models (Mixtral, DeepSeek-V3, Qwen3, Kimi K2)
+    are MoE models.</p>
+
+  <h2 id="routing">Top-k routing</h2>
+  <p>For a token with hidden vector <span class="m">$x$</span>, the router computes probabilities over experts and
+    keeps the <span class="m">$k$</span> largest, renormalised to sum to 1:</p>
+  <div class="eq">$$p = \mathrm{softmax}(W_r x), \qquad \mathcal{T} = \operatorname{top-}k(p), \qquad
+    y = \sum_{e \in \mathcal{T}} \frac{p_e}{\sum_{j \in \mathcal{T}} p_j}\, \mathrm{FFN}_e(x).$$</div>
+  <p>The weights <span class="m">$p_e$</span> are what makes the router trainable. The choice of experts is discrete
+    and has no gradient, but the output depends smoothly on the weights of the chosen experts. If expert 3's output
+    lowers the loss, the gradient raises <span class="m">$p_3$</span> for that kind of token, and eventually expert 3
+    wins the selection for it more often.</p>
+
+  <figure class="wide" id="fig-diagram">
+    <div class="panel">
+      <svg id="moeDiagram" class="chart tall" role="img" aria-label="Diagram of a mixture-of-experts layer"></svg>
+    </div>
+    <figcaption><b>Figure 1.</b> A mixture-of-experts layer with 8 experts and top-2 routing. The router scores the
+      token, the two best experts process it, and their outputs are summed with the router's weights. The other six
+      experts do no work for this token.</figcaption>
+  </figure>
+
+  <p><b>Fine-grained experts.</b> We use <span class="m">$E = 8$</span> and <span class="m">$k = 2$</span>, with each
+    expert a SwiGLU MLP of hidden width <span data-k="expertHidden">704</span>, half the baseline's
+    <span data-k="denseHidden">1,408</span>. Two half-width experts cost exactly the FLOPs of one full-width MLP, so
+    the MoE model does the same arithmetic per token as the baseline while holding 4× the MLP parameters. Splitting
+    experts finer, rather than routing to two full-size experts as Mixtral does, follows DeepSeekMoE: more, smaller
+    experts give the router more combinations to choose from (here <span class="m">$\binom{8}{2} = 28$</span> per
+    layer) at the same cost.</p>
+
+  <h2 id="collapse">Routing collapse and load balancing</h2>
+  <p>Left alone, routing is unstable. Early in training some expert is slightly better than the rest by chance; the
+    router sends it more tokens; it trains on more data and gets better still. The loop ends with a few experts doing
+    all the work and the rest idle, and the model is a small dense model wearing a large one's parameter count. The
+    standard counter is an auxiliary loss that rewards spreading the tokens. Switch Transformer's version, which we
+    use, is</p>
+  <div class="eq">$$\mathcal{L}_{\text{balance}} = E \sum_{e=1}^{E} f_e P_e ,$$</div>
+  <p>where <span class="m">$f_e$</span> is the fraction of routing assignments that went to expert
+    <span class="m">$e$</span> in the batch and <span class="m">$P_e$</span> its mean router probability. The fraction
+    <span class="m">$f_e$</span> comes from a hard top-k and has no gradient, so the loss acts through
+    <span class="m">$P_e$</span>: it lowers the probability of experts that are already receiving many tokens. It
+    equals 1 when both are uniform, its minimum for a fixed spread of probability. We weight it by 0.01, as Switch
+    does, and add ST-MoE's router <em>z-loss</em>, <span class="m">$10^{-3} \cdot \overline{(\log \sum_e
+    e^{z_e})^2}$</span>, which keeps the router's logits small so the softmax stays numerically tame in bfloat16. Both
+    are added only to the training loss; every validation number on this page is the pure language-modelling loss.</p>
+  <p>The loss trades balance against quality: pushing tokens away from the expert the router prefers costs some
+    loss on those tokens. DeepSeek-V3 avoids the trade by balancing with a per-expert bias that only affects
+    selection, not the output weights. We keep the classic auxiliary loss, which is simpler and well understood at
+    this scale.</p>
+
+  <h2 id="capacity">Capacity and dropped tokens</h2>
+  <p>A GPU wants fixed tensor shapes; routing produces a different number of tokens per expert in every batch. The
+    usual answer, from GShard and Switch, is a fixed <em>capacity</em> per expert: with <span class="m">$N$</span>
+    tokens in a batch, each expert accepts at most</p>
+  <div class="eq">$$\text{capacity} = \Big\lceil c \cdot \frac{kN}{E} \Big\rceil$$</div>
+  <p>assignments, where the capacity factor <span class="m">$c = 1.25$</span> leaves 25% of slack over a perfectly
+    even split. Assignments beyond capacity are <em>dropped</em>: the token skips that expert (its residual stream
+    carries it on, and its other expert still applies). First choices are placed before second choices, so a token
+    loses its second expert before any token loses its first. Balance therefore matters twice: an unbalanced router
+    is a wasteful model and also a lossy one. Our harness logs the drop rate during training. At evaluation the
+    capacity is raised to <span class="m">$N$</span>, so no token is ever dropped from a validation score.</p>
+
+  <h2 id="fair">A fair comparison</h2>
+  <p>An MoE model is larger in one sense and the same size in another, so it needs two dense references:</p>
+  <ul>
+    <li><b>Matched compute</b>: the modern baseline, with the same <span data-k="activeM">51.5M</span> active
+      parameters and the same FLOPs per token. This is the comparison that answers "is MoE worth it at a fixed
+      training budget?".</li>
+    <li><b>Matched parameters</b>: a dense model with the same total parameters, every one of them active, which costs
+      <span data-k="denseTotalFlopsX">2.4×</span> the FLOPs per token. It bounds how much of the extra capacity the
+      routed model actually uses: an MoE model cannot be expected to beat a dense model of its total size trained on
+      the same tokens, and the gap between the two measures what sparsity costs.</li>
+  </ul>
+  <p>The dense control widens each MLP to <span data-k="denseTotalHidden">5,632</span>, 4× the baseline, which gives it
+    the MoE model's <span data-k="totalM">103M</span> parameters. All three see the same 300M tokens in the same order,
+    with the same learning rate and seed.</p>
+
+  <h2 id="impl">Implementation</h2>
+  <p>The layer, in <code>minigpt/moe.py</code>, keeps the experts' weights as two batched tensors, of shape
+    <span class="m">$(E, C, 2h)$</span> for the gate and up projections and <span class="m">$(E, h, C)$</span> for the
+    down projection, so all experts run in two batched matrix multiplications. Dispatch takes four steps, all with
+    static shapes so that <code>torch.compile</code> can fuse them:</p>
+  <ol>
+    <li>Flatten the top-k choices to <span class="m">$kN$</span> assignments, first choices first.</li>
+    <li>Give each assignment its rank within its expert, a cumulative sum over a one-hot matrix, and drop ranks beyond
+      capacity.</li>
+    <li>Copy each kept token into its expert's slot of an <span class="m">$(E, \text{capacity}, C)$</span> buffer
+      (dropped ones go to a discarded extra slot), run the experts, and gather the outputs back.</li>
+    <li>Weight the outputs by the renormalised router probabilities and sum the <span class="m">$k$</span> outputs of
+      each token.</li>
+  </ol>
+  <p>The tests check the layer against a slow token-by-token reference, that one expert with
+    <span class="m">$k = 1$</span> equals the dense SwiGLU, that overflowing an expert drops exactly the expected
+    assignments in training and none at evaluation, and the auxiliary loss's value for a uniform router. The FLOP count
+    uses active parameters only, and the harness logs the expert load and drop rate at every evaluation.</p>
+
+  <h2 id="results">Results</h2>
+  <div class="tablewrap"><table class="res" id="moeTable"></table></div>
+  <p><b>Table 1.</b> Final validation bits per byte on the full 10.5M-token validation set, 300M training tokens per
+    model, one seed. FLOPs are training FLOPs per token, counting active parameters only.</p>
+
+  <figure class="wide" id="fig-curves">
+    <div class="panel">
+      <svg id="moeCurves" class="chart tall" role="img" aria-label="Validation bits per byte relative to the baseline during training"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> Validation bits per byte minus the baseline's, every 250 steps, on 1M validation
+      tokens. Below zero is better than the dense baseline.</figcaption>
+  </figure>
+  <p>The MoE model is ahead of the baseline from the first evaluation (0.040 bits per byte at 33M tokens) and
+    stays between 0.016 and 0.019 ahead from 100M tokens on. The dense model with the same parameters takes a different path: at
+    66M tokens it is barely better than the baseline. A model with twice the MLP width learns more slowly at first,
+    but it keeps improving and catches the MoE model at the very end. So the two reach the same loss by different
+    routes. Each MoE expert is as narrow as a quarter of the baseline's MLP and trains quickly, while the wide dense
+    MLPs need more data before their extra capacity pays.</p>
+  <p>Per unit of cost the MoE model is the clear winner. It reaches the dense model's loss in 33 minutes instead of
+    47, with 2.1 GB less memory. Against the matched-compute baseline the gain is real but not free: the same FLOPs
+    run at 160k instead of 192k tokens per second. The overhead is the routing and the copying of tokens into and
+    out of the expert buffers, which a fused kernel would shrink. The gain, 0.019 bits per byte, is about two
+    thirds of what the whole set of modern components (RoPE, RMSNorm, SwiGLU) gained over GPT-2 in Part 3.</p>
+
+  <h2 id="experts">What the router learned</h2>
+  <figure class="wide" id="fig-load">
+    <div class="panel">
+      <svg id="loadChart" class="chart" role="img" aria-label="Expert load per layer at the end of training"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> Fraction of routing assignments received by each expert, per layer, at the end of
+      training (4 validation windows, training capacity). A perfectly balanced layer gives every expert 1/8 = 12.5%;
+      orange cells are above that share, blue cells below.</figcaption>
+  </figure>
+  <figure class="wide" id="fig-balance">
+    <div class="panel">
+      <svg id="balanceChart" class="chart" role="img" aria-label="Load imbalance and drop rate during training"></svg>
+    </div>
+    <figcaption><b>Figure 4.</b> During training: the load of the busiest expert across all layers, relative to a
+      perfectly even split (left axis; 1 is perfect balance), and the fraction of assignments dropped for exceeding
+      capacity (right axis).</figcaption>
+  </figure>
+  <p>At the start the router is nearly random, but a random router is not a balanced one: on the first
+    evaluation the busiest expert receives 2.5 times its share and 16.5% of assignments overflow capacity and are
+    dropped (Figure 4). The balance loss corrects this within the first 250 steps. From then on the busiest expert
+    across all 64 (layer, expert) pairs stays between 1.2 and 1.4 times its share, and drops stay below 0.25%. At the
+    end every expert in every layer receives between 10% and 15% of the assignments (Figure 3). No expert has
+    collapsed, and the balance loss is doing its job.</p>
+  <p>Balance in aggregate does not mean the experts are interchangeable. The balance loss constrains only how many
+    tokens each expert gets, not which ones, and the fact that the MoE model matches a dense model twice its compute
+    says the experts must hold different knowledge. We have not measured which tokens go where. Studies of larger
+    MoE models find that routing follows token identity and syntax more than topic (Jiang et al. 2024).</p>
+
+  <h2 id="limits">Limits</h2>
+  <p>One seed per model. A single MoE configuration (8 experts, top-2, capacity factor 1.25, balance weight 0.01) and
+    the baseline's learning rate; MoE models are known to prefer somewhat different hyperparameters, and the
+    balance weight in particular trades balance against quality. Throughput comes from a straightforward PyTorch
+    dispatch on one GPU; production systems use expert parallelism across devices and grouped matrix-multiply
+    kernels, and their trade-offs are about communication more than arithmetic.</p>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <div class="cmd"><pre id="cmd"><code>uv run python -m minigpt.pretrain configs/moe/moe.toml --wandb          # 8 experts, top-2
+uv run python -m minigpt.pretrain configs/moe/dense-total.toml --wandb  # dense, same total parameters
+uv run python -m minigpt.techniques_report
+uv run pytest tests/test_moe.py</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <a class="next" href="posttrain.html"><span>Next: Part 7</span>Post-training: SFT, DPO and GRPO on a task with an answer</a>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>R. Jacobs, M. Jordan, S. Nowlan and G. Hinton. Adaptive mixtures of local experts, <i>Neural Computation</i>, 1991.</li>
+    <li>N. Shazeer et al. <a href="https://arxiv.org/abs/1701.06538">Outrageously large neural networks: the sparsely-gated mixture-of-experts layer</a>, 2017.</li>
+    <li>D. Lepikhin et al. <a href="https://arxiv.org/abs/2006.16668">GShard: scaling giant models with conditional computation and automatic sharding</a>, 2020.</li>
+    <li>W. Fedus, B. Zoph and N. Shazeer. <a href="https://arxiv.org/abs/2101.03961">Switch Transformers: scaling to trillion parameter models with simple and efficient sparsity</a>, 2021.</li>
+    <li>B. Zoph et al. <a href="https://arxiv.org/abs/2202.08906">ST-MoE: designing stable and transferable sparse expert models</a>, 2022.</li>
+    <li>A. Jiang et al. <a href="https://arxiv.org/abs/2401.04088">Mixtral of experts</a>, 2024.</li>
+    <li>D. Dai et al. <a href="https://arxiv.org/abs/2401.06066">DeepSeekMoE: towards ultimate expert specialization in mixture-of-experts language models</a>, 2024.</li>
+    <li>DeepSeek-AI. <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>, 2024.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="moe.js"></script>
+</body>
+</html>
