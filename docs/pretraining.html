@@ -547,6 +547,12 @@
       0.8, top-k 50, one sample each, not selected). Both are fluent locally and lose the thread within a sentence or
       two, as expected of 51M-parameter models trained on 300M tokens.</figcaption>
   </figure>
+  <p>Why measure bits per byte and not a benchmark? We also scored every row zero-shot on HellaSwag (Zellers et al.
+    2019): 10,042 sentence beginnings, each with four candidate endings, one of them correct. A model picks the ending
+    with the lowest average loss. All four rows score between 25.3% and 26.0%, where random guessing gives 25% and the
+    sampling noise alone is ±0.4%. GPT-2 small, with 124M parameters and far more training, scores about 29%. The
+    benchmark measures a skill these models have not yet acquired, so it cannot tell them apart. The validation loss
+    still moves by hundredths of a bit between rows.</p>
 
   <h2 id="limits">Limits</h2>
   <p>All runs use one seed. On Tiny Shakespeare two seeds of the same model agreed within 0.007 nats, and Kaplan et al.
@@ -579,12 +585,14 @@ bash scripts/lr_sweep.sh --wandb                       # 6 runs of 100M tokens, 
 LRS="8e-3" bash scripts/lr_sweep.sh --wandb            # the extension of the grid
 bash scripts/baseline_ablation.sh --wandb              # the 4 rows, 300M tokens, ~27 min each
 uv run python -m minigpt.pretraining_report
-uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
+uv run pytest
+uv run python -m minigpt.hellaswag runs/fineweb-{gpt2,rope,rmsnorm,swiglu}-s0</code></pre><button type="button" id="copy">Copy</button></div>
 
   <a class="next" href="hyper.html"><span>Next: Part 4</span>Hyper-connections: widening the residual stream</a>
 
   <h2 class="refh">References</h2>
   <ol class="refs">
+    <li>R. Zellers et al. <a href="https://arxiv.org/abs/1905.07830">HellaSwag: can a machine really finish your sentence?</a>, 2019.</li>
     <li>G. Penedo et al. <a href="https://arxiv.org/abs/2406.17557">The FineWeb datasets: decanting the web for the finest text data at scale</a>, 2024.</li>
     <li>R. Sennrich, B. Haddow and A. Birch. <a href="https://arxiv.org/abs/1508.07909">Neural machine translation of rare words with subword units</a>, 2016.</li>
     <li>A. Radford et al. <a href="https://cdn.openai.com/better-language-models/language_models_are_unsupervised_multitask_learners.pdf">Language models are unsupervised multitask learners</a> (GPT-2), 2019.</li>
