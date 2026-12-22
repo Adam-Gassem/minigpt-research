@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hyper-connections: widening the residual stream</title>
+<meta name="description" content="Part four of building a GPT from scratch: hyper-connections and manifold-constrained hyper-connections (mHC), the theory of why unconstrained stream mixing can blow up with depth, and a controlled comparison at 50M parameters.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="transformer.html">Transformer</a>
+      <a href="pretraining.html">Scaling up</a>
+      <a href="hyper.html" aria-current="page">Hyper-connections</a>
+      <a href="posttrain.html">Post-training</a>
+      <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#stream">The residual stream</a></li>
+    <li><a href="#seesaw">The seesaw</a></li>
+    <li><a href="#hc">Hyper-connections</a></li>
+    <li><a href="#explode">Why mixing can explode</a></li>
+    <li><a href="#mhc">Doubly stochastic mixing</a></li>
+    <li><a href="#impl">Implementation</a></li>
+    <li><a href="#cost">What it costs</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#inside">Inside the streams</a></li>
+    <li id="deepToc" hidden><a href="#deep">Going deeper</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 4</p>
+    <h1>Hyper-connections: widening the residual stream</h1>
+    <p class="sub">Every transformer since 2017 adds each layer's output to one running vector per token. Hyper-connections
+      replace that vector with several parallel streams and let the network learn how to read, write and mix them.
+      DeepSeek's manifold-constrained version adds one projection that keeps the mixing from blowing up with depth. We
+      implement both and compare them with the modern baseline at 50M parameters.</p>
+    <p class="byline">Adam Gassem · December 31, 2026 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <section class="summary" id="summary">
+    <p>Widening the residual stream to 4 mixed streams improves the modern baseline at a fixed token budget.
+      Unconstrained hyper-connections (HC) reach 1.2444 bits per byte, 0.024 better than the baseline's 1.2683 and as
+      much as RoPE gained in Part 3. Manifold-constrained ones (mHC) reach 1.2566, half that gain. The constraint does
+      what it promises: HC's composite residual gain climbs to 44 early in training and its gradient norm spikes 20
+      times, while mHC's gain stays below 1.75 with no spikes. At 8 blocks, though, HC's instability is mild enough
+      that the unconstrained version still trains to the better loss. Neither comes free: in our plain PyTorch
+      implementation the 4× wider stream costs 40–45% of throughput, for 1.6% more parameters.</p>
+  </section>
+
+  <h2 id="stream">The residual stream</h2>
+  <p>A pre-norm transformer block updates a vector <span class="m">$x_l \in \mathbb{R}^C$</span> per token in two
+    steps, each of the form</p>
+  <div class="eq">$$x_{l+1} = x_l + F_l\big(\mathrm{norm}(x_l)\big),$$</div>
+  <p>where <span class="m">$F_l$</span> is attention or the MLP. Unrolled over all sublayers, the output is the
+    embedding plus every sublayer's contribution,</p>
+  <div class="eq">$$x_L = x_0 + \sum_{l=0}^{L-1} F_l\big(\mathrm{norm}(x_l)\big),$$</div>
+  <p>so the vector is a shared bus: every sublayer reads the sum of everything written before it, and adds its own
+    output for every later sublayer to read. The identity path also carries gradients: <span class="m">$\partial
+    x_L / \partial x_l$</span> contains an identity term, so the loss reaches the first layers without passing
+    through every sublayer. Part 2 showed what happens without it: a 6-block model on Tiny Shakespeare did not train
+    at all.</p>
+
+  <p>Because sublayers only ever add, the bus grows. Figure 1 measures it in our modern baseline after training: the
+    root mean square of the residual stream rises from <span data-k="rmsFirst">3.7</span> after the first block to
+    <span data-k="rmsLast">12.7</span> after the last. The norm in front of each sublayer hides this growth from the
+    sublayer's input, but not from its output: a late block's contribution is a small change to a large vector.</p>
+
+  <figure id="fig-rms">
+    <div class="panel">
+      <svg id="rmsChart" class="chart" role="img" aria-label="Residual stream RMS after each block"></svg>
+    </div>
+    <figcaption><b>Figure 1.</b> Root mean square of the residual stream after each block, on 4 validation windows of
+      1,024 tokens, at the end of training. For hyper-connected models it is the RMS over all streams. Bars appear for
+      each finished model.</figcaption>
+  </figure>
+
+  <h2 id="seesaw">The seesaw</h2>
+  <p>Where the norm sits decides how the two jobs of the residual path, carrying gradients and keeping layers useful,
+    trade off. The original transformer normalised <em>after</em> the addition (post-norm,
+    <span class="m">$x_{l+1} = \mathrm{norm}(x_l + F_l(x_l))$</span>). Every norm then rescales the identity path, so
+    the gradient that reaches early layers is multiplied by a factor per layer and can vanish; post-norm models need
+    careful warmup to train at all (Xiong et al.). Pre-norm keeps a clean identity path, which is why every model in
+    this series uses it, but pays in the other direction: as the stream grows, each new layer changes it relatively
+    less, and the representations of consecutive deep layers become nearly the same. Deep layers then contribute
+    little, a failure called <em>representation collapse</em>. Zhu et al. describe the two failures as the ends of a
+    seesaw: a fixed residual design picks a point between them.</p>
+  <p>Their proposal is to stop fixing it. If the strength of the connection between each layer and the stream, and
+    between layers at different depths, is a learnable parameter, the network can choose its own point on the
+    seesaw, and choose a different one for each layer.</p>
+
+  <h2 id="hc">Hyper-connections</h2>
+  <p>Hyper-connections replace the vector <span class="m">$x_l$</span> by <span class="m">$n$</span> parallel
+    streams, a matrix <span class="m">$X_l \in \mathbb{R}^{n \times C}$</span> per token. The embedding is copied into
+    all <span class="m">$n$</span> streams at the start, and the streams are summed before the final norm. Around
+    every sublayer, three small learned maps decide how the streams are used:</p>
+  <div class="eq">$$h_l = H^{\text{pre}}_l X_l, \qquad X_{l+1} = H^{\text{res}}_l X_l + {H^{\text{post}}_l}^{\!\top} F_l\big(\mathrm{norm}(h_l)\big).$$</div>
+  <ul>
+    <li><span class="m">$H^{\text{pre}} \in \mathbb{R}^{1 \times n}$</span> reads: the sublayer's input is a weighted
+      sum of the streams.</li>
+    <li><span class="m">$H^{\text{post}} \in \mathbb{R}^{1 \times n}$</span> writes: the sublayer's output is added to
+      each stream with its own weight.</li>
+    <li><span class="m">$H^{\text{res}} \in \mathbb{R}^{n \times n}$</span> mixes: each stream of the next layer is
+      a combination of the streams of this one.</li>
+  </ul>
+  <p>The sublayer itself still sees a single <span class="m">$C$</span>-dimensional vector, so attention and the MLP
+    are unchanged and their cost is unchanged. What grows is the stream between them. With
+    <span class="m">$n = 1$</span> and all three maps equal to 1 the equation is exactly the standard residual, and our
+    tests check that the implementation reduces to the baseline in that case.</p>
+
+  <figure class="wide" id="fig-diagram">
+    <div class="panel">
+      <svg id="hcDiagram" class="chart tall" role="img" aria-label="Diagram of a standard residual connection and a hyper-connection"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> Left: a standard residual connection, one stream. Right: a hyper-connection with
+      <span class="m">$n = 4$</span> streams. <span class="m">$H^{\text{pre}}$</span> combines the streams into the
+      sublayer's input, <span class="m">$H^{\text{post}}$</span> spreads its output back over the streams, and
+      <span class="m">$H^{\text{res}}$</span> mixes the streams with each other.</figcaption>
+  </figure>
+
+  <p><b>Static and dynamic.</b> In the static version the three maps are learned parameters, the same for every token.
+    In the dynamic version, which both papers use by default and so do we, a small linear layer reads the token's
+    streams and adds a token-dependent correction. Following the mHC paper's formulation, the
+    <span class="m">$n \times C$</span> streams are flattened, RMS-normalised and projected to the
+    <span class="m">$2n + n^2$</span> entries of the three maps:</p>
+  <div class="eq">$$\tilde H = \alpha \cdot \big(\mathrm{RMSNorm}(\mathrm{vec}\,X_l)\, \phi\big) + b,$$</div>
+  <p>with <span class="m">$\phi$</span> initialised to zero and the scales <span class="m">$\alpha$</span> to 0.01, so
+    training starts from the static maps <span class="m">$b$</span>. HC passes the dynamic part through a
+    <span class="m">$\tanh$</span> and adds it to <span class="m">$b$</span> directly.</p>
+
+  <p><b>Initialisation.</b> HC starts as an exact pre-norm transformer: <span class="m">$H^{\text{res}} = I$</span>,
+    <span class="m">$H^{\text{post}} = (1, \dots, 1)$</span>, and layer <span class="m">$k$</span> reads stream
+    <span class="m">$k \bmod n$</span>. The streams start as copies of the embedding and every sublayer adds the same
+    output to all of them, so at initialisation they stay identical and reading any one of them is reading the
+    standard residual stream. Training then breaks the symmetry.</p>
+
+  <h2 id="explode">Why unconstrained mixing can explode</h2>
+  <p>Ignore the sublayers for a moment and follow only the residual path. After <span class="m">$L$</span>
+    sublayers, the embedding has been multiplied by</p>
+  <div class="eq">$$P_L = H^{\text{res}}_{L-1} \cdots H^{\text{res}}_1 H^{\text{res}}_0 .$$</div>
+  <p>In the standard residual every factor is 1 and so is the product: the identity path neither amplifies nor shrinks
+    the signal. With learned <span class="m">$n \times n$</span> factors that holds only if the product stays near the
+    identity, and products of matrices are unforgiving. If every factor scales some direction by
+    <span class="m">$1 + \varepsilon$</span>, the product scales it by <span class="m">$(1 + \varepsilon)^L$</span>:
+    a 5% excess per sublayer is a factor of 10 after 48 sublayers and of 1,500 after 150. The same product,
+    transposed, multiplies the gradients on the way back. DeepSeek measured this in HC models with the
+    <em>Amax gain</em>: the largest absolute row sum of <span class="m">$P_L$</span> (the most any stream can be
+    amplified going forward) and the largest absolute column sum (the same for gradients going back). In a 27B
+    model it reached peaks around 3,000, where 1 would be neutral, and training was unstable.</p>
+
+  <figure class="wide" id="fig-explode">
+    <div class="panel">
+      <div class="ctl gdctl">
+        <label class="range">Noise per sublayer
+          <input type="range" id="epsSlider" min="1" max="30" step="1" value="10" aria-label="Noise per sublayer">
+          <output id="epsOut"></output></label>
+      </div>
+      <svg id="explodeChart" class="chart tall" role="img" aria-label="Gain of a product of random mixing matrices against depth"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> A simulation, not a trained model. Each sublayer's mixing matrix is the identity plus
+      Gaussian noise of the chosen size (<span class="m">$n = 4$</span>); the curves show the forward Amax gain of the
+      product as depth grows, averaged over 64 random draws (bands: 10th to 90th percentile). Unconstrained products
+      drift away from 1 and keep growing with depth, faster for larger noise; matrices built from the same noise and
+      projected by Sinkhorn onto doubly stochastic matrices (mixing logits 0 on the diagonal and −4 off it, plus the
+      noise) stay at exactly 1. Our model has 16 sublayers (dashed line).</figcaption>
+  </figure>
+
+  <h2 id="mhc">Doubly stochastic mixing</h2>
+  <p>Manifold-constrained hyper-connections (mHC, Xie et al. at DeepSeek) keep the learned mixing but restrict
+    <span class="m">$H^{\text{res}}$</span> to the set of <em>doubly stochastic</em> matrices: non-negative entries,
+    every row and every column summing to 1. Each stream of the next layer is then a weighted average of the streams of
+    this one (rows sum to 1), and every stream is used with total weight 1 (columns sum to 1). Three properties make
+    this the right set.</p>
+  <ul>
+    <li><b>The gain is bounded.</b> For a doubly stochastic <span class="m">$M$</span>, the largest absolute row sum
+      <span class="m">$\|M\|_\infty$</span> and column sum <span class="m">$\|M\|_1$</span> are both 1, and
+      <span class="m">$\|M\|_2 \le \sqrt{\|M\|_1 \|M\|_\infty} = 1$</span>. No direction of the stream can be
+      amplified.</li>
+    <li><b>The set is closed under products.</b> If <span class="m">$A$</span> and <span class="m">$B$</span> have
+      non-negative entries and unit row and column sums, so does <span class="m">$AB$</span>: its row sums are
+      <span class="m">$AB\mathbf{1} = A\mathbf{1} = \mathbf{1}$</span>, and its column sums likewise. So the
+      composite <span class="m">$P_L$</span> is doubly stochastic at any depth, and its Amax gain is exactly 1.</li>
+    <li><b>It still mixes.</b> By Birkhoff's theorem the doubly stochastic matrices are the convex combinations of
+      permutation matrices: the set contains the identity (no mixing), every reordering of the streams, and all
+      averages of them. The constraint removes amplification, not expressiveness.</li>
+  </ul>
+  <p>The projection is the Sinkhorn–Knopp algorithm: exponentiate the raw entries to make them positive, then
+    alternately divide every row by its sum and every column by its sum. The iteration converges to the doubly
+    stochastic matrix closest to the input in KL divergence; DeepSeek uses 20 iterations, and so do we. It is a
+    sequence of differentiable operations, so gradients flow through it. The read and write maps are kept
+    non-negative with sigmoids, <span class="m">$H^{\text{pre}} = \sigma(\tilde H^{\text{pre}})$</span> and
+    <span class="m">$H^{\text{post}} = 2\sigma(\tilde H^{\text{post}})$</span>, so that streams are combined rather
+    than cancelled against each other.</p>
+  <p>mHC cannot start from exactly the HC initialisation, because the identity is a corner of the set that Sinkhorn
+    reaches only with infinite logits, and sigmoids never output exactly 0 or 1. The paper leaves the static biases
+    unspecified; our choice, which keeps the start close to a pre-norm transformer, is
+    <span class="m">$H^{\text{pre}} = 1/n$</span> (read the mean of the streams), <span class="m">$H^{\text{post}} =
+    1$</span>, and mixing logits of 0 on the diagonal and <span class="m">$-4$</span> off it, which Sinkhorn turns into
+    0.95 on the diagonal and 0.017 elsewhere.</p>
+
+  <h2 id="impl">Implementation</h2>
+  <p>Everything lives in <code>minigpt/hyper.py</code>: a <code>HyperConnection</code> module wraps each attention and
+    MLP sublayer, so a block with hyper-connections holds two of them, and a model with 8 blocks holds 16. The
+    stream tensor has shape <span class="m">$(B, T, n, C)$</span>. With <span class="m">$n = 4$</span> the read and the
+    mixing are a handful of multiply-adds per element, so we write them as broadcasts and sums that
+    <code>torch.compile</code> fuses into a few memory-bound kernels, rather than as <code>einsum</code>s that lower to
+    batched 4×4 matrix products. The static maps are excluded from weight decay, which would pull
+    <span class="m">$H^{\text{res}}$</span> towards zero instead of towards the identity; the dynamic projection
+    <span class="m">$\phi$</span> is decayed, as in the HC paper. One difference from the HC paper: it also scales the
+    initialisation of the sublayers' output layers by <span class="m">$\sqrt{n}$</span>; we keep the baseline's
+    initialisation so that the only change between the rows is the residual connection.</p>
+  <p>The tests check that HC with one stream equals the standard residual, that Sinkhorn's outputs are doubly
+    stochastic and its gradient matches finite differences, that every variant is causal, that the dynamic maps
+    receive gradients, and that the Amax gain of products of doubly stochastic matrices is 1. During training the
+    harness runs the uncompiled model on 4 validation windows at every evaluation and records, per token, the
+    composite residual gain and the RMS of the stream after every block.</p>
+
+  <h2 id="cost">What it costs</h2>
+  <p><b>Parameters.</b> Each hyper-connection adds a projection of <span class="m">$nC \times (2n + n^2)$</span>
+    weights, <span class="m">$2{,}048 \times 24 = 49{,}152$</span> for our model, plus 24 static values and an
+    RMSNorm gain. Over 16 sublayers that is <span data-k="hcExtra">0.82M</span> parameters, 1.6% of the model; the
+    sublayers are unchanged.</p>
+  <p><b>FLOPs.</b> The projection adds about 6 × 49k FLOPs per token per sublayer for training, under 2% of the total,
+    and the mixing a few FLOPs per element of the stream. Counted in FLOPs, hyper-connections are nearly free.</p>
+  <p><b>Memory traffic.</b> They are not free in time. The stream is <span class="m">$n$</span> times wider, and each
+    sublayer reads it to compute the maps, reads it again to form its input, and reads and writes it to mix it: at
+    <span class="m">$n = 4$</span> that is several passes over a tensor four times the size of the baseline's stream,
+    with almost no arithmetic per byte. On our GPU the HC model trains at <span data-k="hcTok">…</span> tokens per
+    second against <span data-k="baseTok">…</span> for the baseline, and needs <span data-k="hcMem">…</span> of memory
+    against <span data-k="baseMem">…</span>. DeepSeek report a 6.7% overhead at <span class="m">$n = 4$</span>, after
+    writing fused kernels that read the stream once per sublayer, recomputing activations instead of storing them,
+    and overlapping the work with communication. The gap between the two numbers is the price of a plain PyTorch
+    implementation, not of the method.</p>
+
+  <h2 id="results">Results</h2>
+  <p>Both models use the modern baseline unchanged apart from the residual connection: 8 blocks, width 512, 4
+    streams, dynamic maps, the same 300M tokens in the same order, the same seed and learning rate.</p>
+  <div class="tablewrap"><table class="res" id="hcTable"></table></div>
+  <p><b>Table 1.</b> Final validation bits per byte on the full 10.5M-token validation set. Δ is relative to the
+    modern baseline (negative is better). Amax is the largest forward gain of the composite residual map measured
+    during training.</p>
+
+  <figure class="wide" id="fig-curves">
+    <div class="panel">
+      <svg id="hcCurves" class="chart tall" role="img" aria-label="Validation bits per byte relative to the baseline during training"></svg>
+    </div>
+    <figcaption><b>Figure 4.</b> Validation bits per byte of each model minus the baseline's, every 250 steps (32.8M
+      tokens), on 1M validation tokens. Below zero is better than the baseline.</figcaption>
+  </figure>
+  <p>HC is ahead from the first evaluation. At 33M tokens it is 0.08 bits per byte better than the baseline, and the
+    gap narrows to 0.024 by the end. Mixed streams seem to help most early, as RoPE did in Part 3, but much of the
+    advantage lasts. mHC follows the same shape at about half the size. Per token of training, both are clear wins.
+    Per second they are not: HC took 51.6 minutes and mHC 47.5, against 26.9 for the baseline. HC also needs 3.1 GB
+    more memory to keep four copies of every activation (11.3 against 8.2 GB). The cost is memory traffic, not
+    arithmetic: mixing four streams is a few multiply-adds per element but rewrites the whole widened stream twice
+    per block. DeepSeek report a 6.7% overhead at n = 4 once those operations are fused into the neighbouring
+    kernels, which we have not done.</p>
+
+  <h2 id="inside">Inside the streams</h2>
+  <figure class="wide" id="fig-amax">
+    <div class="panel">
+      <svg id="amaxChart" class="chart" role="img" aria-label="Composite residual gain during training"></svg>
+    </div>
+    <figcaption><b>Figure 5.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over
+      the 16 sublayers, during training, measured per token on 4 validation windows and maximised over tokens. 1 is
+      neutral.</figcaption>
+  </figure>
+  <figure class="wide" id="fig-mix">
+    <div class="panel">
+      <div class="plabrow"><p class="plab">Mean mixing matrix <span class="m">$H^{\text{res}}$</span> at the end of training, per sublayer</p></div>
+      <div id="mixGrid" class="mixgrid"></div>
+    </div>
+    <figcaption><b>Figure 6.</b> The learned mixing matrices, averaged over the tokens of 4 validation windows, for
+      every sublayer (A: attention, M: MLP) of the HC model (top) and the mHC model (bottom). Row
+      <span class="m">$i$</span>, column <span class="m">$j$</span> is the weight with which stream
+      <span class="m">$j$</span> enters stream <span class="m">$i$</span>; darker is larger, orange is negative.</figcaption>
+  </figure>
+  <p>The two models behave very differently inside. HC's composite gain (Figure 5) jumps from 1 to 44 in the
+    first 250 steps, the same phase in which the learning rate is highest. At that point a signal can be amplified 44
+    times on its way through the 16 mixing matrices. Training survives because gradient clipping at norm 1 absorbs
+    the spikes: HC's gradient norm exceeds three times its median 20 times, the last at step 1,270, and the
+    baseline's and mHC's never do. The gain then settles at about 13. mHC's forward gain stays between 1.6 and 1.75
+    for the whole run, and its backward gain is exactly 1. The last Sinkhorn step normalises columns, so every
+    column of each mixing matrix and of their product sums to 1. Rows are only approximately normalised after 20
+    iterations, which is why the forward gain sits a little above 1.</p>
+  <p>The learned matrices (Figure 6) show where the mixing happens. Both models mix most at the bottom: HC in its first
+    two sublayers, mHC in its first attention layer. HC's first attention layer even subtracts one stream from the others (orange), something a
+    doubly stochastic matrix cannot do. Most later sublayers stay close to the identity: the streams mostly run in
+    parallel and exchange information at a few places. mHC's matrices are averages of permutations, and some layers
+    use exactly that, swapping a quarter or more of one stream's content into another. The stream magnitudes
+    (Figure 1) show the other side of the constraint: mHC can only take weighted averages, so its streams stay small
+    (RMS 2.2 to 6.1), while HC's sit at 10 to 14 in every block. The baseline's single stream grows steadily from
+    3.7 to 12.7.</p>
+
+  <section id="deep" hidden>
+  <h2>Going deeper: 24 blocks</h2>
+  <p>The argument for mHC is about depth: the composite residual map is a product of one mixing matrix per sublayer,
+    and an unconstrained product can drift further the more factors it has. We repeat the comparison with 24 blocks
+    (48 sublayers, three times as many factors) at width 256, which keeps each run's cost close to the 8-block
+    models'.</p>
+  <div class="tablewrap"><table class="res" id="deepTable"></table></div>
+  <p><b>Table 2.</b> The 24-block, width-256 models: final validation bits per byte, Δ against the 24-block standard
+    residual, and the largest forward Amax gain during training.</p>
+  <figure class="wide" id="fig-deep-amax">
+    <div class="panel">
+      <svg id="deepAmaxChart" class="chart" role="img" aria-label="Composite residual gain during training, 24 blocks"></svg>
+    </div>
+    <figcaption><b>Figure 7.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over 48
+      sublayers, during training of the 24-block models.</figcaption>
+  </figure>
+  <div id="deepText"></div>
+  </section>
+
+  <h2 id="limits">Limits</h2>
+  <p>One seed per model; differences below about 0.01 bits per byte are within the run-to-run noise we expect. The
+    models have 8 blocks (16 sublayers) and the instability mHC addresses grows with depth. All three models share a
+    learning rate chosen for the baseline; HC's early gradient spikes suggest it would prefer a lower one, which
+    could change the gap in either direction. Throughput comes from an unfused implementation and overstates the
+    real cost.</p>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <p>The figures read <code>docs/data/techniques.json</code>, written by <code>minigpt.techniques_report</code> from the
+    run logs and diagnostics.</p>
+  <div class="cmd"><pre id="cmd"><code>uv run python -m minigpt.pretrain configs/baseline/swiglu.toml --wandb   # the baseline (Part 3)
+uv run python -m minigpt.pretrain configs/hc/hc.toml --wandb             # 4 streams, unconstrained
+uv run python -m minigpt.pretrain configs/hc/mhc.toml --wandb            # 4 streams, doubly stochastic
+uv run python -m minigpt.techniques_report
+uv run pytest tests/test_hyper.py</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <a class="next" href="posttrain.html"><span>Next: Part 7</span>Post-training: SFT, DPO and GRPO on a task with an answer</a>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>D. Zhu et al. <a href="https://arxiv.org/abs/2409.19606">Hyper-connections</a>, ICLR 2025.</li>
+    <li>Z. Xie et al. (DeepSeek-AI). <a href="https://arxiv.org/abs/2512.24880">mHC: manifold-constrained hyper-connections</a>, 2025.</li>
+    <li>K. He et al. <a href="https://arxiv.org/abs/1512.03385">Deep residual learning for image recognition</a>, 2015.</li>
+    <li>R. Xiong et al. <a href="https://arxiv.org/abs/2002.04745">On layer normalization in the transformer architecture</a>, 2020.</li>
+    <li>R. Sinkhorn and P. Knopp. Concerning nonnegative matrices and doubly stochastic matrices, <i>Pacific Journal of Mathematics</i>, 1967.</li>
+    <li>G. Birkhoff. Tres observaciones sobre el álgebra lineal, <i>Universidad Nacional de Tucumán Revista</i>, 1946.</li>
+    <li>N. Elhage et al. <a href="https://transformer-circuits.pub/2021/framework/index.html">A mathematical framework for transformer circuits</a>, 2021.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="hyper.js"></script>
+</body>
+</html>

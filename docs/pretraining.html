@@ -20,6 +20,8 @@
       <a href="index.html">Bigram</a>
       <a href="transformer.html">Transformer</a>
       <a href="pretraining.html" aria-current="page">Scaling up</a>
+      <a href="hyper.html">Hyper-connections</a>
+      <a href="posttrain.html">Post-training</a>
       <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
     </nav>
   </div>
@@ -578,6 +580,8 @@ LRS="8e-3" bash scripts/lr_sweep.sh --wandb            # the extension of the gr
 bash scripts/baseline_ablation.sh --wandb              # the 4 rows, 300M tokens, ~27 min each
 uv run python -m minigpt.pretraining_report
 uv run pytest</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <a class="next" href="hyper.html"><span>Next: Part 4</span>Hyper-connections: widening the residual stream</a>
 
   <h2 class="refh">References</h2>
   <ol class="refs">
