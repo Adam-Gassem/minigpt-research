@@ -68,7 +68,8 @@
       times, while mHC's gain stays below 1.75 with no spikes. At 8 blocks, though, HC's instability is mild enough
       that the unconstrained version still trains to the better loss. With 24 blocks both
       gains grow (to 0.041 and 0.026), and HC's gain reaches 471, yet HC still trains smoothly and ends ahead.
-      Neither comes free: in our plain PyTorch implementation the 4× wider stream costs 40–55% of throughput.</p>
+      Neither comes free: in our plain PyTorch implementation the 4× wider stream costs 40–55% of throughput,
+      and a baseline trained for the same wall-clock time as HC beats it by 0.028.</p>
   </section>
 
   <h2 id="stream">The residual stream</h2>
@@ -278,6 +279,12 @@
     arithmetic: mixing four streams is a few multiply-adds per element but rewrites the whole widened stream twice
     per block. DeepSeek report a 6.7% overhead at n = 4 once those operations are fused into the neighbouring
     kernels, which we have not done.</p>
+  <p>To measure the cost directly, we trained the baseline for as long as HC took: 576M tokens in 50.7 minutes,
+    with its learning-rate schedule stretched to the longer run. It reaches 1.2164 bits per byte, 0.028 better than
+    HC's 1.2444 in the same time. In our implementation, then, the same GPU time is better spent on more tokens for
+    the plain model than on a wider residual stream. The conclusion depends on the implementation, not on the idea:
+    at DeepSeek's 6.7% overhead, HC would have trained on nearly the same tokens as the baseline and kept most of its
+    0.024 advantage.</p>
 
   <h2 id="inside">Inside the streams</h2>
   <figure class="wide" id="fig-amax">
