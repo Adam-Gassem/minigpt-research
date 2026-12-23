@@ -353,8 +353,9 @@
   <p>One seed per model; differences below about 0.01 bits per byte are within the run-to-run noise we expect. The
     models have at most 24 blocks and 52M parameters, while DeepSeek saw HC's gain reach the thousands at 27B
     parameters; our runs say nothing about that regime. Every model shares a
-    learning rate chosen for the baseline; the 8-block HC's early gradient spikes suggest it would prefer a lower one, which
-    could change the gap in either direction. Throughput comes from an unfused implementation and overstates the
+    learning rate chosen for the baseline. To check that this does not decide the comparison, we reran the 8-block
+    models for 100M tokens at 2e-3 and 4e-3. HC leads the baseline by 0.041 and 0.039 bits per byte, mHC by 0.026 and
+    0.034, so the ranking holds across the range. Throughput comes from an unfused implementation and overstates the
     real cost.</p>
 
   <h2 id="reproduce">Reproduce</h2>

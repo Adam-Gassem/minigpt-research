@@ -229,7 +229,8 @@
   <h2 id="limits">Limits</h2>
   <p>One seed per model. A single MoE configuration (8 experts, top-2, capacity factor 1.25, balance weight 0.01) and
     the baseline's learning rate; MoE models are known to prefer somewhat different hyperparameters, and the
-    balance weight in particular trades balance against quality. Throughput comes from a straightforward PyTorch
+    balance weight in particular trades balance against quality. Rerun for 100M tokens at 2e-3 and 4e-3, the MoE model leads the baseline by
+    0.026 and 0.014 bits per byte; it prefers a lower learning rate than the dense model, but leads at both. Throughput comes from a straightforward PyTorch
     dispatch on one GPU; production systems use expert parallelism across devices and grouped matrix-multiply
     kernels, and their trade-offs are about communication more than arithmetic.</p>
 
