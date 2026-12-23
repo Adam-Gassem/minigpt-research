@@ -66,8 +66,9 @@
       much as RoPE gained in Part 3. Manifold-constrained ones (mHC) reach 1.2566, half that gain. The constraint does
       what it promises: HC's composite residual gain climbs to 44 early in training and its gradient norm spikes 20
       times, while mHC's gain stays below 1.75 with no spikes. At 8 blocks, though, HC's instability is mild enough
-      that the unconstrained version still trains to the better loss. Neither comes free: in our plain PyTorch
-      implementation the 4× wider stream costs 40–45% of throughput, for 1.6% more parameters.</p>
+      that the unconstrained version still trains to the better loss. With 24 blocks both
+      gains grow (to 0.041 and 0.026), and HC's gain reaches 471, yet HC still trains smoothly and ends ahead.
+      Neither comes free: in our plain PyTorch implementation the 4× wider stream costs 40–55% of throughput.</p>
   </section>
 
   <h2 id="stream">The residual stream</h2>
@@ -330,13 +331,22 @@
     <figcaption><b>Figure 7.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over 48
       sublayers, during training of the 24-block models.</figcaption>
   </figure>
-  <div id="deepText"></div>
+  <p>Depth makes both effects larger. HC's composite gain peaks at 471, ten times its peak at 8 blocks, and still
+    stands at 122 at the end of training. mHC's stays between 1.8 and 2.2, and its backward gain is again exactly 1.
+    The gap in loss grows too. HC is 0.041 bits per byte better than the 24-block baseline (0.024 at 8 blocks), and
+    mHC 0.026 (0.012). mHC now keeps two thirds of HC's gain instead of half, so the constraint costs relatively less
+    as depth grows. HC still trains to the better loss, though. Despite its much larger gain, the 24-block HC run
+    has no gradient spikes: its largest gradient norm after warmup is 0.56, against 0.47 for the baseline. So the
+    amplification Amax measures is a worst case over tokens and directions, and at this size it did not turn into a
+    training failure. The throughput cost is about the same as at 8 blocks: HC runs at half the baseline's speed and
+    mHC slightly slower, because it runs 20 Sinkhorn iterations at each of the 48 sublayers.</p>
   </section>
 
   <h2 id="limits">Limits</h2>
   <p>One seed per model; differences below about 0.01 bits per byte are within the run-to-run noise we expect. The
-    models have 8 blocks (16 sublayers) and the instability mHC addresses grows with depth. All three models share a
-    learning rate chosen for the baseline; HC's early gradient spikes suggest it would prefer a lower one, which
+    models have at most 24 blocks and 52M parameters, while DeepSeek saw HC's gain reach the thousands at 27B
+    parameters; our runs say nothing about that regime. Every model shares a
+    learning rate chosen for the baseline; the 8-block HC's early gradient spikes suggest it would prefer a lower one, which
     could change the gap in either direction. Throughput comes from an unfused implementation and overstates the
     real cost.</p>
 
@@ -346,6 +356,8 @@
   <div class="cmd"><pre id="cmd"><code>uv run python -m minigpt.pretrain configs/baseline/swiglu.toml --wandb   # the baseline (Part 3)
 uv run python -m minigpt.pretrain configs/hc/hc.toml --wandb             # 4 streams, unconstrained
 uv run python -m minigpt.pretrain configs/hc/mhc.toml --wandb            # 4 streams, doubly stochastic
+for c in deep-base deep-hc deep-mhc; do                                  # 24 blocks, width 256
+  uv run python -m minigpt.pretrain configs/hc/$c.toml --wandb; done
 uv run python -m minigpt.techniques_report
 uv run pytest tests/test_hyper.py</code></pre><button type="button" id="copy">Copy</button></div>
 
