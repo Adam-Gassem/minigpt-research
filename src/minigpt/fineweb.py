@@ -76,8 +76,9 @@ class TrainLoader:
         block_size: int,
         seed: int = 0,
         device: str | torch.device = "cpu",
+        load=load_shard,
     ) -> None:
-        self.data = [load_shard(p) for p in shards]
+        self.data = [load(p) for p in shards]
         self.batch_size, self.block_size, self.device = batch_size, block_size, torch.device(device)
         win = block_size + 1
         counts = torch.tensor([len(d) // win for d in self.data])
