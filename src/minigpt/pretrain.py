@@ -26,7 +26,8 @@ from pathlib import Path
 import torch
 from tqdm import tqdm
 
-from minigpt import fineweb
+from minigpt import bytes_data, fineweb
+from minigpt.hnet import HNet, HNetConfig, hnet_diagnostics
 from minigpt.hyper import hc_diagnostics
 from minigpt.logging_utils import RunLogger, git_info
 from minigpt.model import GPT, GPTConfig, generate
@@ -36,7 +37,9 @@ from minigpt.train import autocast, lr_at, make_optimizer
 
 @dataclass
 class TrainConfig:
-    # model (see GPTConfig); the defaults are GPT-2's components
+    arch: str = "gpt"  # "gpt" on GPT-2 tokens, or "hnet" on raw bytes (see minigpt.hnet)
+    # model (see GPTConfig); the defaults are GPT-2's components. For H-Net, n_layer,
+    # n_head and n_embd describe the main network and block_size counts bytes.
     n_layer: int = 8
     n_head: int = 8
     n_embd: int = 512
@@ -54,6 +57,15 @@ class TrainConfig:
     hc_streams: int = 4
     hc_dynamic: bool = True
     n_loop: int = 1  # apply the block stack n_loop times with shared weights
+    # H-Net only (see HNetConfig)
+    d_outer: int = 256
+    n_encoder: int = 4
+    n_decoder: int = 4
+    d_state: int = 64
+    target_ratio: float = 6.0
+    ratio_coef: float = 0.03
+    outer_lr_mult: float = 2.0  # encoder/decoder lr relative to lr (paper: lambda^0 = 2)
+    main_lr_mult: float = 1.0
     # data
     data_dir: str = "data"
     train_shards: int = 10  # 100M tokens each
@@ -95,6 +107,13 @@ class TrainConfig:
         if self.batch_size % self.micro_batch_size:
             raise ValueError("batch_size must be a multiple of micro_batch_size")
         return self.batch_size // self.micro_batch_size
+
+    def hnet_config(self) -> HNetConfig:
+        return HNetConfig(block_size=self.block_size, d_outer=self.d_outer,
+                          n_encoder=self.n_encoder, n_decoder=self.n_decoder,
+                          d_state=self.d_state, d_main=self.n_embd, n_main=self.n_layer,
+                          n_head=self.n_head, target_ratio=self.target_ratio,
+                          ratio_coef=self.ratio_coef)  # fmt: skip
 
     def model_config(self) -> GPTConfig:
         fields = {f.name for f in dataclasses.fields(GPTConfig)}
@@ -164,6 +183,25 @@ def flops_per_token(model: GPT, cfg: TrainConfig) -> float:
     return 6 * n + 6 * cfg.n_layer * cfg.n_loop * cfg.n_embd * cfg.block_size
 
 
+def hnet_flops_per_byte(model: HNet, cfg: TrainConfig, bytes_per_chunk: float) -> float:
+    """Training FLOPs per byte of an H-Net, counted as for the GPT (6 per weight).
+
+    Encoder, router, residual, decoder and head run on every byte; the main network on
+    one vector per `bytes_per_chunk` bytes, with attention over chunk positions. The
+    Mamba-2 scans add, per byte and layer, the chunked-attention products (6 * chunk *
+    (d_state + head_dim) per head, forward and backward; an upper bound for the causal
+    half); smoothing and routing arithmetic are ignored. The byte embedding is a lookup.
+    """
+    main = sum(p.numel() for p in model.main.parameters())
+    outer = sum(p.numel() for p in model.parameters()) - main - model.embed.weight.numel()
+    chunks_per_seq = cfg.block_size / bytes_per_chunk
+    attention = 6 * cfg.n_layer * cfg.n_embd * chunks_per_seq  # per chunk, causal half
+    mixer = model.encoder.mixers[0]
+    scan = 6 * mixer.chunk * (mixer.d_state + mixer.head_dim) * mixer.n_heads
+    n_mamba = cfg.n_encoder + cfg.n_decoder
+    return 6 * outer + n_mamba * scan + (6 * main + attention) / bytes_per_chunk
+
+
 @torch.no_grad()
 def evaluate(model, windows: torch.Tensor, bytes_per_token: torch.Tensor, cfg) -> dict:
     """Exact loss and bits per byte over fixed validation windows.
@@ -171,7 +209,7 @@ def evaluate(model, windows: torch.Tensor, bytes_per_token: torch.Tensor, cfg) -
     Every window has the same length, so the summed loss is mean loss x number of targets.
     """
     model.eval()
-    total_loss, total_tokens, total_bytes = 0.0, 0, 0
+    total_loss, total_tokens, total_bytes, chunks = 0.0, 0, 0, 0.0
     for i in range(0, len(windows), cfg.micro_batch_size):
         batch = windows[i : i + cfg.micro_batch_size]
         x, y = batch[:, :-1].to(cfg.device), batch[:, 1:]
@@ -180,15 +218,26 @@ def evaluate(model, windows: torch.Tensor, bytes_per_token: torch.Tensor, cfg) -
         total_loss += loss.item() * y.numel()
         total_tokens += y.numel()
         total_bytes += int(bytes_per_token[y].sum())
+        if cfg.arch == "hnet":
+            chunks += y.numel() / float(_unwrap(model).stats["bytes_per_chunk"])
     model.train()
+    extra = {"bytes_per_chunk": total_tokens / chunks} if chunks else {}
     return {
+        **extra,
         "loss": total_loss / total_tokens,
         "bpb": total_loss / (total_bytes * math.log(2)),
         "bytes_per_token": total_bytes / total_tokens,
     }
 
 
+def _unwrap(model):
+    return getattr(model, "_orig_mod", model)
+
+
 def run_tags(cfg: TrainConfig) -> list[str]:
+    if cfg.arch == "hnet":
+        return ["fineweb", "hnet", "bytes", f"enc{cfg.n_encoder}d{cfg.d_outer}",
+                f"main{cfg.n_layer}d{cfg.n_embd}", f"N{cfg.target_ratio:g}", *cfg.tags]  # fmt: skip
     hc = [] if cfg.hc == "none" else [f"{cfg.hc}{cfg.hc_streams}"]
     if cfg.mlp == "moe":
         hc.append(f"moe{cfg.moe_experts}k{cfg.moe_top_k}")
@@ -216,36 +265,64 @@ def main() -> None:
     torch.backends.cuda.matmul.allow_tf32 = True
     torch.backends.cudnn.allow_tf32 = True
 
+    hnet = cfg.arch == "hnet"
+    if cfg.arch not in ("gpt", "hnet"):
+        raise ValueError(f"unknown arch {cfg.arch!r}")
     shard_dir = fineweb.download(cfg.data_dir, cfg.train_shards)
-    train_shards = [
-        shard_dir / fineweb.shard_name("train", i) for i in range(1, cfg.train_shards + 1)
-    ]
-    loader = fineweb.TrainLoader(
-        train_shards, cfg.micro_batch_size, cfg.block_size, cfg.seed, cfg.device
-    )
-    val_path = shard_dir / fineweb.shard_name("val", 0)
-    val = fineweb.val_windows(val_path, cfg.val_tokens, cfg.block_size)
-    val_quick = val[: cfg.eval_tokens // cfg.block_size]
-    bytes_per_token = fineweb.token_bytes(cfg.vocab_size)
+    if hnet:  # the same text as raw bytes; token_budget and block_size count bytes
+        bytes_data.prepare(cfg.data_dir, cfg.train_shards)
+        train_shards = [bytes_data.byte_path(cfg.data_dir, "train", i)
+                        for i in range(1, cfg.train_shards + 1)]  # fmt: skip
+        loader = bytes_data.TrainLoader(
+            train_shards, cfg.micro_batch_size, cfg.block_size, cfg.seed, cfg.device
+        )
+        val = bytes_data.val_windows(cfg.data_dir, cfg.val_tokens, cfg.block_size)
+        val_quick = val[: len(val) * cfg.eval_tokens // cfg.val_tokens]
+        bytes_per_token = bytes_data.bytes_per_target()
+    else:
+        train_shards = [
+            shard_dir / fineweb.shard_name("train", i) for i in range(1, cfg.train_shards + 1)
+        ]
+        loader = fineweb.TrainLoader(
+            train_shards, cfg.micro_batch_size, cfg.block_size, cfg.seed, cfg.device
+        )
+        val_path = shard_dir / fineweb.shard_name("val", 0)
+        val = fineweb.val_windows(val_path, cfg.val_tokens, cfg.block_size)
+        val_quick = val[: cfg.eval_tokens // cfg.block_size]
+        bytes_per_token = fineweb.token_bytes(cfg.vocab_size)
     needed = cfg.steps * cfg.batch_size
     if needed > loader.windows:
         raise ValueError(
             f"{cfg.steps} steps need {needed} windows; the shards hold {loader.windows}"
         )
 
-    model = GPT(cfg.model_config()).to(cfg.device)
+    if hnet:
+        model = HNet(cfg.hnet_config()).to(cfg.device)
+        n_embedding = model.embed.weight.numel()
+        flops = hnet_flops_per_byte(model, cfg, cfg.target_ratio)  # updated at the end
+    else:
+        model = GPT(cfg.model_config()).to(cfg.device)
+        n_embedding = model.tok_emb.weight.numel() + (
+            model.pos_emb.weight.numel() if model.pos_emb is not None else 0
+        )
+        flops = flops_per_token(model, cfg)
     n_params = sum(p.numel() for p in model.parameters())
-    n_embedding = model.tok_emb.weight.numel() + (
-        model.pos_emb.weight.numel() if model.pos_emb is not None else 0
-    )
-    flops = flops_per_token(model, cfg)
     print(
         f"run={cfg.run_name} params={n_params:,} (non-embedding {n_params - n_embedding:,}, "
         f"active {active_params(model):,}) "
         f"steps={cfg.steps} tokens/step={cfg.tokens_per_step:,} grad_accum={cfg.grad_accum} "
         f"GFLOPs/token={flops / 1e9:.3f}"
     )
-    train_model = torch.compile(model) if cfg.compile else model
+    if hnet:
+        # the chunk count varies between batches, so compile the fixed-shape parts and let
+        # the main network recompile for each padded chunk length (multiples of 64)
+        torch._dynamo.config.cache_size_limit = 64
+        if cfg.compile:
+            for part in (model.encoder, model.decoder, model.main):
+                part.compile()
+        train_model = model
+    else:
+        train_model = torch.compile(model) if cfg.compile else model
 
     logger = RunLogger(
         run_dir=Path(cfg.runs_dir) / cfg.run_name,
@@ -262,12 +339,13 @@ def main() -> None:
             "amax_bwd",
             "moe_max_load",
             "moe_dropped",
+            "bytes_per_chunk",
             "elapsed_s",
         ],  # fmt: skip
         config={
             **dataclasses.asdict(cfg),
             "dataset": "fineweb",
-            "tokenizer": "gpt2",
+            "tokenizer": "bytes" if hnet else "gpt2",
             "steps": cfg.steps,
             "grad_accum": cfg.grad_accum,
             "n_params": n_params,
@@ -282,7 +360,12 @@ def main() -> None:
         group=cfg.wandb_group or None,
         run_name=cfg.run_name,
     )
-    optimizer = make_optimizer(model, cfg)
+    stages = None
+    if hnet:
+        groups = model.stage_params()
+        stages = {"outer": (groups["outer"], cfg.outer_lr_mult),
+                  "main": (groups["main"], cfg.main_lr_mult)}  # fmt: skip
+    optimizer = make_optimizer(model, cfg, stages)
 
     cuda = cfg.device.startswith("cuda")
     # In a terminal the bar refreshes every second; redirected to a file, once a minute.
@@ -297,9 +380,14 @@ def main() -> None:
         if step % cfg.eval_interval == 0 or last:
             result = evaluate(train_model, val if last else val_quick, bytes_per_token, cfg)
             with autocast(cfg):
-                diag = {**hc_diagnostics(model, diag_idx), **moe_diagnostics(model, diag_idx)}
+                if hnet:
+                    diag = hnet_diagnostics(model, val[0, :-1])
+                    diag["bytes_per_chunk"] = result["bytes_per_chunk"]
+                else:
+                    diag = {**hc_diagnostics(model, diag_idx),
+                            **moe_diagnostics(model, diag_idx)}  # fmt: skip
             diagnostics.append({"step": step, **diag})
-            keys = ("amax_fwd", "amax_bwd", "moe_max_load", "moe_dropped")
+            keys = ("amax_fwd", "amax_bwd", "moe_max_load", "moe_dropped", "bytes_per_chunk")
             gains = {k: diag[k] for k in keys if k in diag}
             logger.log(step, tokens=step * cfg.tokens_per_step, val_loss=result["loss"],
                        val_bpb=result["bpb"], elapsed_s=time.perf_counter() - t_start,
@@ -317,7 +405,7 @@ def main() -> None:
         t0 = time.perf_counter()
         lr = lr_at(step, cfg)
         for group in optimizer.param_groups:
-            group["lr"] = lr
+            group["lr"] = lr * group["lr_mult"]
         loss_sum = torch.zeros((), device=cfg.device)
         for _ in range(cfg.grad_accum):
             x, y = loader.next_batch()
@@ -353,13 +441,20 @@ def main() -> None:
         bar.update(1)
     bar.close()
 
-    import tiktoken
+    if hnet:  # ~ the same length of text as the GPT's 100 tokens
+        prompt = torch.tensor([list(b"The meaning of life is")], device=cfg.device)
+        with autocast(cfg):
+            out = generate(model.eval(), prompt, 450, cfg.block_size, temperature=0.8, top_k=50)
+        sample = bytes(out[0].tolist()).decode("utf-8", errors="replace")
+        flops = hnet_flops_per_byte(model, cfg, result["bytes_per_chunk"])
+    else:
+        import tiktoken
 
-    enc = tiktoken.get_encoding("gpt2")
-    prompt = torch.tensor([enc.encode("The meaning of life is")], device=cfg.device)
-    with autocast(cfg):
-        out = generate(model.eval(), prompt, 100, cfg.block_size, temperature=0.8, top_k=50)
-    sample = enc.decode(out[0].tolist())
+        enc = tiktoken.get_encoding("gpt2")
+        prompt = torch.tensor([enc.encode("The meaning of life is")], device=cfg.device)
+        with autocast(cfg):
+            out = generate(model.eval(), prompt, 100, cfg.block_size, temperature=0.8, top_k=50)
+        sample = enc.decode(out[0].tolist())
     print("\n--- sample ---\n" + sample)
     (logger.run_dir / "diagnostics.json").write_text(json.dumps(diagnostics))
     torch.save({"model": model.state_dict(), "config": dataclasses.asdict(cfg)},
@@ -368,6 +463,8 @@ def main() -> None:
         final_val_loss=result["loss"],
         final_val_bpb=result["bpb"],
         val_bytes_per_token=result["bytes_per_token"],
+        flops_per_token=flops,
+        **({"bytes_per_chunk": result["bytes_per_chunk"]} if hnet else {}),
         wall_time_s=time.perf_counter() - t_start,
         peak_mem_gb=torch.cuda.max_memory_allocated() / 2**30 if cuda else 0.0,
         sample=sample,

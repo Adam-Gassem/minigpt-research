@@ -1,0 +1,18 @@
+# 1-stage H-Net on raw bytes (Hwang, Wang & Gu 2025): Mamba-2 encoder and decoder (4 layers
+# each, width 256), the modern baseline's 8 transformer blocks as the main network on
+# chunks, target 6 bytes per chunk. Same text, batch and number of steps as the baseline:
+# 128 sequences of 4544 bytes (the baseline's 1024 tokens x 4.44 bytes) for 2288 steps.
+arch = "hnet"
+pos = "rope"
+norm = "rmsnorm"
+mlp = "swiglu"
+bias = false
+vocab_size = 256
+block_size = 4544
+n_layer = 8
+n_head = 8
+n_embd = 512
+token_budget = 1_330_839_552  # 2288 steps x 128 x 4544 bytes = the baseline's 300M tokens of text
+micro_batch_size = 8
+train_shards = 4
+wandb_group = "hnet"

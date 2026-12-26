@@ -96,16 +96,23 @@ def build_model(args, vocab_size: int) -> torch.nn.Module:
     return GPT(config)
 
 
-def make_optimizer(model: torch.nn.Module, args) -> torch.optim.AdamW:
-    """AdamW with weight decay on matrices only (not biases, norm gains or marked maps)."""
-    params = [p for p in model.parameters() if p.requires_grad]
-    # matrices are decayed, except those marked _no_decay (e.g. hyper-connection mixing maps)
-    decay = [p for p in params if p.dim() >= 2 and not getattr(p, "_no_decay", False)]
-    keep = [p for p in params if p.dim() < 2 or getattr(p, "_no_decay", False)]
-    groups = [
-        {"params": decay, "weight_decay": args.weight_decay},
-        {"params": keep, "weight_decay": 0.0},
-    ]
+def make_optimizer(model: torch.nn.Module, args, stages=None) -> torch.optim.AdamW:
+    """AdamW with weight decay on matrices only (not biases, norm gains or marked maps).
+
+    `stages` optionally maps names to (parameters, lr multiplier), for models whose parts
+    train at different learning rates (H-Net); each group's "lr_mult" scales the schedule.
+    """
+    if stages is None:
+        stages = {"all": ([p for p in model.parameters() if p.requires_grad], 1.0)}
+    groups = []
+    for params, mult in stages.values():
+        # matrices are decayed, except those marked _no_decay (e.g. hyper-connection maps)
+        decay = [p for p in params if p.dim() >= 2 and not getattr(p, "_no_decay", False)]
+        keep = [p for p in params if p.dim() < 2 or getattr(p, "_no_decay", False)]
+        groups += [
+            {"params": decay, "weight_decay": args.weight_decay, "lr_mult": mult},
+            {"params": keep, "weight_decay": 0.0, "lr_mult": mult},
+        ]
     fused = args.device.startswith("cuda")
     return torch.optim.AdamW(groups, lr=args.lr, betas=(0.9, args.beta2), fused=fused)
 
