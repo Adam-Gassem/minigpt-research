@@ -157,9 +157,14 @@ def run_log(run_dir: Path) -> dict | None:
 
 
 def is_baseline_run(run: dict) -> bool:
-    """A run of the four baseline rows (or their sweeps), not of a later technique."""
+    """A run of the four baseline rows (or their sweeps), not of a later technique.
+
+    Only the 100M-token sweep and 300M-token rows belong to Part 3; a baseline trained for
+    another budget (the wall-clock comparison of Part 4) does not.
+    """
     return (
-        run["hc"] == "none"
+        run["token_budget"] in (100_000_000, 300_000_000)
+        and run["hc"] == "none"
         and run["n_loop"] == 1
         and run["mlp"] in ("gelu", "swiglu")
         and run["mlp_hidden"] == 0
