@@ -218,6 +218,9 @@
       second), 95 minutes against 27, at nearly the same FLOPs. The encoder and decoder run on every byte, our
       Mamba-2 scan is plain PyTorch, and chunk sequences have a different length every step. Part of this would go
       with fused kernels; the per-byte layers would not.</p>
+    <p>Size helps, but little: with the baseline's 8 blocks (29.5M parameters, 74% of the FLOPs) H-Net
+      reaches 1.564, only 0.019 worse than with 14. The extra depth buys a small fraction of the gap; the deficit
+      is in how the model reads bytes, not in the size of its main network.</p>
     <p>The learning rate is not the problem (Table 3): across a 4× range the 8-block H-Net moves by only 0.02
       bits per byte, with no trend, while trailing the baseline's sweep by more than 0.3 at every point. All our
       runs use 3e−3, like the rest of the series.</p>

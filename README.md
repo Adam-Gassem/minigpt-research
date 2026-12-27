@@ -40,6 +40,7 @@ to GPT-2's components:
 | Looped transformer | 4 blocks × 2 | 1.2918 | +0.024 | 193k | FLOPs per token |
 | | 4 blocks × 4 / 16 blocks | 1.2835 / 1.2415 | +0.015 / −0.027 | 125k / 123k | FLOPs (vs each other) |
 | H-Net (bytes, learned chunks) | 1 stage, 14 main blocks | 1.5447 | +0.276 | 245k bytes/s (baseline 850k) | FLOPs per byte, ≈params |
+| | 1 stage, 8 main blocks | 1.5640 | +0.296 | 278k bytes/s | main network = baseline (74% FLOPs) |
 
 What we found:
 - **HC** improves the baseline at a fixed token budget, and more at 24 blocks, even though
