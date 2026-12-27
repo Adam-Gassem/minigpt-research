@@ -87,3 +87,10 @@ def test_chunk_cap_bounds_length():
     chunks, _, _ = chunk(x, torch.ones(1, 256), b, multiple=64, cap=128)
     assert chunks.shape[1] == 128
     assert dechunk(chunks, torch.ones(1, 256), b).shape == (1, 256, 4)
+
+
+def test_short_sequences_shorter_than_the_padding_multiple():
+    # generation starts from a prompt of a few bytes: fewer than `multiple` positions
+    model = tiny().eval()
+    logits, _ = model(torch.tensor([list(b"The meaning")]))
+    assert logits.shape == (1, 11, 256)

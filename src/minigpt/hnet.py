@@ -108,7 +108,7 @@ def chunk(x: torch.Tensor, p: torch.Tensor, b: torch.Tensor, multiple: int = 64,
     """
     B, T, _ = x.shape
     counts = b.sum(1)
-    M = min(cap or T, -(-int(counts.max()) // multiple) * multiple)
+    M = min(T, cap or T, -(-int(counts.max()) // multiple) * multiple)
     pos = torch.arange(T, device=x.device)
     order = torch.where(b, pos, T + pos).argsort(dim=1)[:, :M]  # boundary positions first
     valid = torch.arange(M, device=x.device) < counts[:, None]
