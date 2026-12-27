@@ -94,3 +94,15 @@ def test_short_sequences_shorter_than_the_padding_multiple():
     model = tiny().eval()
     logits, _ = model(torch.tensor([list(b"The meaning")]))
     assert logits.shape == (1, 11, 256)
+
+
+def test_space_chunking_starts_a_chunk_at_every_word():
+    from minigpt.hnet import space_boundaries
+
+    text = list(b"the cat, sat")
+    b = space_boundaries(torch.tensor([text]))[0].tolist()
+    starts = [i for i, v in enumerate(b) if v]
+    assert starts == [0, 4, 9]
+    model = tiny(chunking="space").eval()
+    logits, _ = model(torch.tensor([text]))
+    assert logits.shape == (1, len(text), 256)

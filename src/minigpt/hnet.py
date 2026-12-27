@@ -50,6 +50,7 @@ class HNetConfig:
     n_head: int = 8
     target_ratio: float = 6.0  # N: target bytes per chunk (the paper's 1-stage setting)
     ratio_coef: float = 0.03  # alpha
+    chunking: str = "learned"  # "learned" (the router) or "space": a chunk starts at every word
 
 
 class MambaStack(nn.Module):
@@ -94,6 +95,16 @@ def route(x: torch.Tensor, w_q: nn.Linear, w_k: nn.Linear) -> tuple[torch.Tensor
     p = ((1 - (q * k).sum(-1)) / 2).clamp(0, 1)
     p = F.pad(p, (1, 0), value=1.0)
     return p, p >= 0.5
+
+
+def space_boundaries(idx: torch.Tensor) -> torch.Tensor:
+    """A fixed segmentation for comparison (as in SpaceByte): a chunk starts at the first
+    letter or digit after a byte that is neither (space, punctuation, newline). UTF-8
+    continuation bytes count as letters, so a character is never split."""
+    between = lambda lo, hi: (idx >= lo) & (idx <= hi)  # noqa: E731
+    word = between(48, 57) | between(65, 90) | between(97, 122) | (idx >= 128)
+    b = word[:, 1:] & ~word[:, :-1]
+    return F.pad(b, (1, 0), value=True)
 
 
 def chunk(x: torch.Tensor, p: torch.Tensor, b: torch.Tensor, multiple: int = 64, cap: int = 0):
@@ -191,7 +202,7 @@ class HNet(nn.Module):
 
     def forward(self, idx: torch.Tensor, targets: torch.Tensor | None = None):
         x = self.encoder(self.embed(idx))
-        p, b = route(x, self.w_q, self.w_k)
+        p, b = self._route(idx, x)
         chunks, probs, valid = chunk(x, p, b, cap=self.config.block_size // 2)
         h = torch.cat([chunks, self.pad.to(chunks.dtype).expand(*chunks.shape[:2], -1)], -1)
         z = smooth(self.main(h), probs)
@@ -201,14 +212,20 @@ class HNet(nn.Module):
         if targets is None:
             return logits, None
         loss = F.cross_entropy(logits.flatten(0, 1).float(), targets.flatten())
-        if self.training:
+        if self.training and self.config.chunking == "learned":
             loss = loss + self.config.ratio_coef * ratio_loss(p, b, self.config.target_ratio)
         return logits, loss
 
+    def _route(self, idx: torch.Tensor, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        if self.config.chunking == "space":
+            b = space_boundaries(idx)
+            return b.float(), b  # certain decisions: no smoothing, STE weight 1
+        return route(x, self.w_q, self.w_k)
+
     @torch.no_grad()
     def boundaries(self, idx: torch.Tensor) -> torch.Tensor:
-        """Where the router starts chunks, for inspection."""
-        return route(self.encoder(self.embed(idx)), self.w_q, self.w_k)[1]
+        """Where chunks start, for inspection."""
+        return self._route(idx, self.encoder(self.embed(idx)))[1]
 
 
 @torch.no_grad()

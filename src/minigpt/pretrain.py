@@ -64,6 +64,7 @@ class TrainConfig:
     d_state: int = 64
     target_ratio: float = 6.0
     ratio_coef: float = 0.03
+    chunking: str = "learned"
     outer_lr_mult: float = 2.0  # encoder/decoder lr relative to lr (paper: lambda^0 = 2)
     main_lr_mult: float = 1.0
     # data
@@ -113,7 +114,7 @@ class TrainConfig:
                           n_encoder=self.n_encoder, n_decoder=self.n_decoder,
                           d_state=self.d_state, d_main=self.n_embd, n_main=self.n_layer,
                           n_head=self.n_head, target_ratio=self.target_ratio,
-                          ratio_coef=self.ratio_coef)  # fmt: skip
+                          ratio_coef=self.ratio_coef, chunking=self.chunking)  # fmt: skip
 
     def model_config(self) -> GPTConfig:
         fields = {f.name for f in dataclasses.fields(GPTConfig)}
