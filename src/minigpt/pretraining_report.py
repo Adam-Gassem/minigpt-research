@@ -148,7 +148,11 @@ def run_log(run_dir: Path) -> dict | None:
         "moe_top_k": config.get("moe_top_k", 2),
         "n_params": config["n_params"],
         "n_params_active": config.get("n_params_active", config["n_params"]),
-        "flops_per_token": config["flops_per_token"],
+        # H-Net's FLOPs depend on the learned compression, known only at the end
+        "flops_per_token": summary.get("flops_per_token", config["flops_per_token"]),
+        "arch": config.get("arch", "gpt"),  # "hnet": tokens, budget and FLOPs count bytes
+        "bytes_per_chunk": summary.get("bytes_per_chunk"),
+        "outer_lr_mult": config.get("outer_lr_mult"),
         "grad_norm": {  # every 5th logged step
             "tokens": [int(r["tokens"]) for r in tr[::5]],
             "value": [round(float(r["grad_norm"]), 4) for r in tr[::5]],
@@ -163,7 +167,8 @@ def is_baseline_run(run: dict) -> bool:
     another budget (the wall-clock comparison of Part 4) does not.
     """
     return (
-        run["token_budget"] in (100_000_000, 300_000_000)
+        run["arch"] == "gpt"
+        and run["token_budget"] in (100_000_000, 300_000_000)
         and run["hc"] == "none"
         and run["n_loop"] == 1
         and run["mlp"] in ("gelu", "swiglu")

@@ -29,11 +29,12 @@ def diagnostics(run_dir: Path) -> dict | None:
     if not path.exists():
         return None
     evals = json.loads(path.read_text())
-    out = {
-        "step": [e["step"] for e in evals],
-        "block_rms": [[round(v, 4) for v in e["block_rms"]] for e in evals],
-    }
-    for key in ("amax_fwd", "amax_bwd", "moe_max_load", "moe_dropped"):
+    out = {"step": [e["step"] for e in evals]}
+    if "block_rms" in evals[-1]:
+        out["block_rms"] = [[round(v, 4) for v in e["block_rms"]] for e in evals]
+    if "chunks" in evals[-1]:  # H-Net: the learned chunking of a fixed passage at every eval
+        out["chunks"] = [e["chunks"] for e in evals]
+    for key in ("amax_fwd", "amax_bwd", "moe_max_load", "moe_dropped", "bytes_per_chunk"):
         if key in evals[-1]:
             out[key] = [round(e[key], 5) for e in evals]
     last = evals[-1]
