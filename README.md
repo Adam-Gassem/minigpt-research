@@ -39,6 +39,7 @@ to GPT-2's components:
 | | dense, same total params | 1.2491 | −0.019 | 108k | parameters (1.9× FLOPs) |
 | Looped transformer | 4 blocks × 2 | 1.2918 | +0.024 | 193k | FLOPs per token |
 | | 4 blocks × 4 / 16 blocks | 1.2835 / 1.2415 | +0.015 / −0.027 | 125k / 123k | FLOPs (vs each other) |
+| H-Net (bytes, learned chunks) | 1 stage, 14 main blocks | 1.5447 | +0.276 | 245k bytes/s (baseline 850k) | FLOPs per byte, ≈params |
 
 What we found:
 - **HC** improves the baseline at a fixed token budget, and more at 24 blocks, even though
@@ -52,6 +53,11 @@ What we found:
 - **Post-training** on 3-digit addition: from a 76.4% SFT model, more SFT reaches 97.9%,
   GRPO 88.4% with no labels, and plain DPO on self-generated pairs *drops* to 44% or less
   (likelihood displacement); an NLL term on the chosen answer gives 78.8%.
+- **H-Net** learns its target compression (5.9 bytes per chunk) within 250 steps, but
+  trails BPE by 0.28 bits per byte at matched FLOPs, a gap that stays flat for the last two
+  thirds of training. Its boundaries are not words: a byte inside a word is as likely to
+  start a chunk as one after a space; only punctuation stands out. The paper needs ~100B
+  bytes for H-Net to overtake BPE; we trained on 1.3B.
 - Zero-shot HellaSwag is at chance (25–26%) for every model: at this scale only the
   validation loss separates them.
 
@@ -64,6 +70,7 @@ uv run python -m minigpt.pretrain configs/baseline/swiglu.toml   # one run, ~27 
 bash scripts/baseline_ablation.sh                      # the four baseline rows
 bash scripts/lr_sweep.sh                               # the 100M-token learning-rate sweep
 uv run python -m minigpt.pretrain configs/hc/hc.toml   # any config in configs/
+uv run python -m minigpt.bytes_data                     # byte view of the shards, for H-Net
 bash scripts/posttrain.sh                              # SFT / DPO / GRPO, ~5 min
 uv run python -m minigpt.hellaswag runs/fineweb-swiglu-s0
 bash scripts/figures.sh                                # regenerate docs/data/*.json
