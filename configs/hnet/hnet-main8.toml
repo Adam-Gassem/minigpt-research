@@ -1,0 +1,4 @@
+# The same H-Net with the baseline's 8 main blocks: 29.5M parameters, 55M FLOPs per byte
+# (74% of the baseline's). The learning-rate sweep used this size.
+extends = "hnet.toml"
+n_layer = 8
