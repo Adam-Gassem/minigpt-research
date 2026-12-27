@@ -226,3 +226,35 @@ def hnet_diagnostics(model: HNet, window: torch.Tensor, n_bytes: int = 600) -> d
         for s, e in zip(starts[:-1], starts[1:], strict=True)
     ]
     return {"chunks": pieces}
+
+
+BYTE_CLASSES = ("space", "word start", "word end", "inside a word", "punctuation, digit, other")
+
+
+def boundary_classes(idx: torch.Tensor, b: torch.Tensor) -> dict[str, dict[str, float]]:
+    """Where boundaries fall, by the kind of byte that starts the chunk.
+
+    For each class: its share of boundaries, its share of all bytes, and the probability that
+    a byte of that class starts a chunk. A word is a run of ASCII letters; the first byte of
+    each sequence (always a boundary) is left out.
+    """
+    alpha = lambda t: ((t >= 65) & (t <= 90)) | ((t >= 97) & (t <= 122))  # noqa: E731
+    prev, cur = idx[:, :-1], idx[:, 1:]
+    nxt = torch.cat([idx[:, 2:], torch.zeros_like(idx[:, :1])], dim=1)
+    bb = b[:, 1:]
+    masks = {
+        "space": cur == 32,
+        "word start": alpha(cur) & ~alpha(prev),
+        "word end": alpha(cur) & alpha(prev) & ~alpha(nxt),
+        "inside a word": alpha(cur) & alpha(prev) & alpha(nxt),
+    }
+    masks["punctuation, digit, other"] = ~alpha(cur) & (cur != 32)
+    n = bb.sum().item()
+    return {
+        k: {
+            "boundary_share": (bb & m).sum().item() / n,
+            "byte_share": m.float().mean().item(),
+            "p_boundary": (bb & m).sum().item() / max(1, m.sum().item()),
+        }
+        for k, m in masks.items()
+    }

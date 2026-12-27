@@ -64,6 +64,26 @@ def checkpoint_diagnostics(run_dir: Path) -> dict | None:
     return {"step": [cfg.steps], "block_rms": [[round(v, 4) for v in d["block_rms"]]]}
 
 
+def hnet_boundaries(run_dir: Path, n_windows: int = 24) -> dict | None:
+    """Where a trained H-Net's boundaries fall, on random validation windows (CPU)."""
+    from minigpt import bytes_data
+    from minigpt.hnet import HNet, boundary_classes
+
+    ckpt_path = run_dir / "model.pt"
+    if not ckpt_path.exists():
+        return None
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    known = TrainConfig.__dataclass_fields__
+    cfg = TrainConfig(**{k: v for k, v in ckpt["config"].items() if k in known})
+    model = HNet(cfg.hnet_config())
+    model.load_state_dict(ckpt["model"])
+    model.eval()
+    val = bytes_data.val_windows(cfg.data_dir, cfg.val_tokens, cfg.block_size)
+    idx = val[torch.randperm(len(val), generator=torch.Generator().manual_seed(0))[:n_windows], :-1]
+    b = torch.cat([model.boundaries(idx[i : i + 4]) for i in range(0, n_windows, 4)])
+    return {"bytes_per_chunk": b.numel() / b.sum().item(), "classes": boundary_classes(idx, b)}
+
+
 def posttrain_log(run_dir: Path) -> dict | None:
     """Accuracy curves and training signals of one post-training run, or None if unfinished."""
     if not (run_dir / "summary.json").exists():
@@ -120,6 +140,8 @@ def techniques_report(runs_dir: str | Path = "runs") -> dict:
         if log["diagnostics"] is None and d.name == BASELINE:
             log["diagnostics"] = checkpoint_diagnostics(d)
         log["wandb_group"] = json.loads((d / "config.json").read_text()).get("wandb_group", "")
+        if d.name == "fineweb-hnet-s0":
+            log["boundaries"] = hnet_boundaries(d)
         runs.append(log)
     post = [posttrain_log(d) for d in sorted(Path(runs_dir).glob("post-*")) if d.is_dir()]
     return {"baseline": BASELINE, "runs": runs, "posttrain": [p for p in post if p]}
