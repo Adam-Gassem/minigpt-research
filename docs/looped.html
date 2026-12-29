@@ -39,6 +39,7 @@
     <li><a href="#design">The experiment</a></li>
     <li><a href="#results">Results</a></li>
     <li><a href="#frontier">Compute or parameters</a></li>
+    <li><a href="#others">What others are doing</a></li>
     <li><a href="#limits">Limits</a></li>
     <li><a href="#reproduce">Reproduce</a></li>
   </ol>
@@ -168,6 +169,61 @@
     second) and needs nearly the same memory (8.0 against 8.2 GB), because activation memory scales with the number
     of block applications, not with the number of distinct blocks.</p>
 
+  <h2 id="others">What others are doing</h2>
+  <p>Our result is the plainest case: the whole stack repeated a fixed number of times, trained on language
+    modelling alone, with a modest token budget. Recent work that reports gains from looping changes at least one
+    of these, and the changes line up with the limit we hit. Figure 3 sketches the main designs.</p>
+  <figure class="wide" id="fig-designs">
+    <div class="panel" style="overflow-x:auto">
+      <svg id="designDiagram" class="chart tall" role="img" aria-label="Four designs of looped transformers"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> Four ways to reuse blocks, schematically. (a) Our models: the whole stack repeated
+      <span class="m">$R$</span> times. (b) Recurrent depth, as in Geiping et al.: distinct first and last blocks
+      (prelude and coda) around a shared core that is looped a variable number of times and receives the input
+      embedding again at every step. (c) Adaptive depth per token, as in Mixture-of-Recursions: a router decides how
+      many passes each token gets. (d) Relaxed sharing: a shared block plus small per-pass low-rank adapters, which
+      give each pass a few parameters of its own.</figcaption>
+  </figure>
+  <p><b>Tasks where steps matter more than storage.</b> Looped transformers can emulate iterative algorithms
+    (Giannou et al. 2023), learn in-context learning algorithms with far fewer parameters than unshared models
+    (Yang et al. 2024, with under a tenth of the parameters) and generalise to longer inputs on algorithmic tasks when the number of loops grows with the
+    input (Fan et al. 2025). Saunshi et al. (2025) separate the two kinds of size directly: on synthetic reasoning
+    tasks a <span class="m">$k$</span>-layer model looped <span class="m">$L$</span> times nearly matches a
+    <span class="m">$kL$</span>-layer model, while on memorisation-heavy tasks parameters win, and in language
+    modelling looped models do better on reasoning benchmarks than their perplexity would suggest. Small recursive
+    models trained on puzzles, such as the Hierarchical Reasoning Model (Wang et al. 2025) and the Tiny Recursive
+    Model (Jolicoeur-Martineau 2025), push this to the extreme: a few million parameters applied many times, for
+    grid puzzles where storage hardly matters. Our task is the other end of that scale, which is why looping bought
+    so little.</p>
+  <p><b>Depth chosen at test time.</b> Geiping et al. (2025) train a 3.5B-parameter recurrent-depth model (design
+    b) on 800B tokens. The input is injected again at every iteration, so each pass refines a state instead of
+    transforming its own output further, and the number of iterations is sampled at random during training, with
+    gradients through only the last few. The model then improves as more iterations are run at inference,
+    especially on maths and reasoning, which turns looping into a way to spend extra compute on harder questions.
+    ByteDance's Ouro models (Zhu et al. 2025) apply the same idea at pretraining scale: looped models of 1.4B and
+    2.6B parameters trained on 7.7T tokens, with a learned exit that decides how many iterations to run, which the
+    authors report match standard models of up to 12B parameters on many benchmarks. Their analysis is the closest to
+    ours: looping does not increase how much knowledge the model stores, about 2 bits per parameter in both cases,
+    but improves how it combines what it knows, for example in multi-hop questions. Our models were trained with a fixed number of loops and cannot use
+    more at test time.</p>
+  <p><b>Depth chosen per token.</b> The Universal Transformer already halted each position separately with
+    adaptive computation time (Graves 2016). Mixture-of-Recursions (Bae et al. 2025) uses a router, as in a mixture
+    of experts, to send each token through one or more recursions of a shared block (design c), and saves compute on
+    tokens that need little: most tokens of web text are easy to predict, and only a few benefit from extra
+    passes.</p>
+  <p><b>Giving parameters back.</b> Our results say that the missing ingredient is storage. Relaxed recursive
+    transformers (Bae et al. 2024) start from a pretrained model, tie its layers into a looped one, and add a small
+    LoRA adapter for each pass (design d), recovering most of the original model's quality with a fraction of its
+    parameters. MoEUT (Csordás et al. 2024) combines a shared-layer Universal Transformer with mixtures of experts,
+    so the shared block holds many more parameters than it uses per token, and reports slightly better language
+    modelling than standard transformers with the same number of parameters, at less compute. Both add back what looping removes, the ability of
+    different passes to store different things, which is what Part 5's mixture of experts did in the other
+    direction.</p>
+  <p>Read together, this work agrees with our measurement rather than contradicting it. Looping a whole stack does
+    not substitute for parameters in language modelling at a fixed token budget; it pays off where the task needs
+    more sequential steps than facts, where extra passes can be spent selectively at inference, or once parameters
+    are added back to the shared block.</p>
+
   <h2 id="limits">Limits</h2>
   <p>One seed per model, the baseline's learning rate for every model, and a single width. Our looped models are the
     plainest version: no input re-injection at each loop, no loop-index embedding, a fixed number of loops in
@@ -191,6 +247,15 @@ uv run pytest tests/test_looped.py</code></pre><button type="button" id="copy">C
     <li>A. Giannou et al. <a href="https://arxiv.org/abs/2301.13196">Looped transformers as programmable computers</a>, 2023.</li>
     <li>N. Saunshi et al. <a href="https://arxiv.org/abs/2502.17416">Reasoning with latent thoughts: on the power of looped transformers</a>, 2025.</li>
     <li>J. Geiping et al. <a href="https://arxiv.org/abs/2502.05171">Scaling up test-time compute with latent reasoning: a recurrent depth approach</a>, 2025.</li>
+    <li>L. Yang, K. Lee, R. Nowak and D. Papailiopoulos. <a href="https://arxiv.org/abs/2311.12424">Looped transformers are better at learning learning algorithms</a>, ICLR 2024.</li>
+    <li>Y. Fan, Y. Du, K. Ramchandran and K. Lee. <a href="https://arxiv.org/abs/2409.15647">Looped transformers for length generalization</a>, ICLR 2025.</li>
+    <li>A. Graves. <a href="https://arxiv.org/abs/1603.08983">Adaptive computation time for recurrent neural networks</a>, 2016.</li>
+    <li>S. Bae et al. <a href="https://arxiv.org/abs/2410.20672">Relaxed recursive transformers: effective parameter sharing with layer-wise LoRA</a>, ICLR 2025.</li>
+    <li>S. Bae et al. <a href="https://arxiv.org/abs/2507.10524">Mixture-of-recursions: learning dynamic recursive depths for adaptive token-level computation</a>, NeurIPS 2025.</li>
+    <li>R. Csordás et al. <a href="https://arxiv.org/abs/2405.16039">MoEUT: mixture-of-experts universal transformers</a>, NeurIPS 2024.</li>
+    <li>G. Wang et al. <a href="https://arxiv.org/abs/2506.21734">Hierarchical reasoning model</a>, 2025.</li>
+    <li>A. Jolicoeur-Martineau. <a href="https://arxiv.org/abs/2510.04871">Less is more: recursive reasoning with tiny networks</a>, 2025.</li>
+    <li>R.-J. Zhu et al. (ByteDance Seed). <a href="https://arxiv.org/abs/2510.25741">Scaling latent reasoning via looped language models</a>, 2025.</li>
     <li>Z. Allen-Zhu and Y. Li. <a href="https://arxiv.org/abs/2404.05405">Physics of language models: part 3.3, knowledge capacity scaling laws</a>, 2024.</li>
   </ol>
 
@@ -204,6 +269,7 @@ uv run pytest tests/test_looped.py</code></pre><button type="button" id="copy">C
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
+<script defer src="looped-figs.js"></script>
 <script defer src="looped.js"></script>
 </body>
 </html>

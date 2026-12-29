@@ -17,12 +17,14 @@
 
   // ---------- Figure 1: the three families ----------
   function drawPipe() {
-    const svg = $("pipeDiagram"), w = svg.clientWidth;
+    const svg = $("pipeDiagram");
+    if (svg.parentElement.clientWidth < 640) svg.style.minWidth = "700px";
+    const w = svg.clientWidth;
     if (!w) return;
     const W = Math.max(w, 760);
     svg.setAttribute("viewBox", `0 0 ${W} 250`);
     svg.setAttribute("preserveAspectRatio", "xMinYMin meet");
-    fit(svg, Math.round(250 * Math.max(w / W, 0.7)));
+    fit(svg, Math.round(250 * (w / W)));
     const box = (x, y, bw, t, sub, col, op = 0.12) =>
       R(x, y - 19, bw, 38, col, op, 7) + T(x + bw / 2, y - 2, t, { op: 0.92, size: 12, weight: 600 }) + T(x + bw / 2, y + 12, sub, { op: 0.6, size: 10 });
     const A = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "currentColor", 0.5, { arrow: "ah-p" });

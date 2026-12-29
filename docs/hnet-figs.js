@@ -152,10 +152,12 @@
 
   // ---------- Figure 3: a Mamba-2 layer ----------
   function drawMamba() {
-    const svg = $("mambaDiagram"), w = svg.clientWidth;
+    const svg = $("mambaDiagram");
+    if (svg.parentElement.clientWidth < 640) svg.style.minWidth = "700px";
+    const w = svg.clientWidth;
     if (!w) return;
     const W = Math.max(w, 780), sc = w / W;
-    fit(svg, Math.round(250 * Math.max(sc, 0.62)));
+    fit(svg, Math.round(250 * sc));
     const bx = (x, y, bw, t, col = "currentColor", op = 0.06, sub = "") =>
       R(x, y - 15, bw, 30, col, op, 6, 0.55) + T(x + bw / 2, y + (sub ? -1 : 4), t, { op: 0.9, size: 11.5 }) + (sub ? T(x + bw / 2, y + 11, sub, { op: 0.55, size: 9.5 }) : "");
     const A = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "currentColor", 0.5, { arrow: "ah-m" });
