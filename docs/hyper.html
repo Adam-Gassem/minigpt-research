@@ -85,8 +85,38 @@
     x_L / \partial x_l$</span> contains an identity term, so the loss reaches the first layers without passing
     through every sublayer. Part 2 showed what happens without it: a 6-block model on Tiny Shakespeare did not train
     at all.</p>
+  <p>The gradient makes this precise. Each sublayer's Jacobian is <span class="m">$I + J_l$</span>, where
+    <span class="m">$J_l = \partial F_l(\mathrm{norm}(x_l)) / \partial x_l$</span>, so the gradient reaching layer
+    <span class="m">$l$</span> is multiplied by</p>
+  <div class="eq">$$\frac{\partial x_L}{\partial x_l} = \prod_{k=l}^{L-1} (I + J_k) = I + \sum_{k} J_k + \sum_{j &lt; k} J_k J_j + \dots + J_{L-1} \cdots J_l .$$</div>
+  <p>Expanded, the product is a sum over every subset of sublayers: <span class="m">$2^{L-l}$</span> paths, each
+    passing through some sublayers and skipping the rest. Without the residual only the last term exists, a product
+    of <span class="m">$L - l$</span> Jacobians that vanishes or explodes unless every factor is close to norm 1.
+    With it, the identity term alone carries the gradient unchanged, and the short paths, with few factors, dominate.
+    Veit et al. (2016) showed that residual networks behave like ensembles of such paths, and that most of the
+    gradient comes from paths much shorter than the network (Figure 1).</p>
+  <figure class="wide" id="fig-paths">
+    <div class="panel">
+      <div class="ctl gdctl">
+        <label class="range">Jacobian scale per sublayer
+          <input type="range" id="jacSlider" min="5" max="100" step="5" value="30" aria-label="Jacobian scale per sublayer">
+          <output id="jacOut"></output></label>
+      </div>
+      <svg id="pathChart" class="chart" role="img" aria-label="Number of residual paths and their weight by length"></svg>
+    </div>
+    <figcaption><b>Figure 1.</b> Paths through our 16 sublayers, by how many sublayers they pass through. Grey: the
+      number of paths of each length, <span class="m">$\binom{16}{k}$</span>. Coloured: their share of the gradient if
+      every Jacobian scaled it by the chosen factor, <span class="m">$\binom{16}{k}\, s^k$</span>, normalised. The
+      scale is illustrative, not measured. Most paths pass through about half the sublayers, but unless the scale approaches 1 the gradient flows
+      mostly through short ones: the network trains like a collection of shallow ones that share weights.</figcaption>
+  </figure>
+  <p>Elhage et al. (2021) give the forward view. Since every sublayer reads the stream through a linear map (after
+    the norm) and writes to it by addition, the stream is a communication channel: a sublayer can write information
+    into some directions of the <span class="m">$C$</span>-dimensional space, and any later sublayer can read those
+    directions directly, without the layers in between having to pass it on. The width of this channel is the only
+    thing all layers share.</p>
 
-  <p>Because sublayers only ever add, the bus grows. Figure 1 measures it in our modern baseline after training: the
+  <p>Because sublayers only ever add, the bus grows. Figure 2 measures it in our modern baseline after training: the
     root mean square of the residual stream rises from <span data-k="rmsFirst">3.7</span> after the first block to
     <span data-k="rmsLast">12.7</span> after the last. The norm in front of each sublayer hides this growth from the
     sublayer's input, but not from its output: a late block's contribution is a small change to a large vector.</p>
@@ -95,7 +125,7 @@
     <div class="panel">
       <svg id="rmsChart" class="chart" role="img" aria-label="Residual stream RMS after each block"></svg>
     </div>
-    <figcaption><b>Figure 1.</b> Root mean square of the residual stream after each block, on 4 validation windows of
+    <figcaption><b>Figure 2.</b> Root mean square of the residual stream after each block, on 4 validation windows of
       1,024 tokens, at the end of training. For hyper-connected models it is the RMS over all streams. Bars appear for
       each finished model.</figcaption>
   </figure>
@@ -137,7 +167,7 @@
     <div class="panel">
       <svg id="hcDiagram" class="chart tall" role="img" aria-label="Diagram of a standard residual connection and a hyper-connection"></svg>
     </div>
-    <figcaption><b>Figure 2.</b> Left: a standard residual connection, one stream. Right: a hyper-connection with
+    <figcaption><b>Figure 3.</b> Left: a standard residual connection, one stream. Right: a hyper-connection with
       <span class="m">$n = 4$</span> streams. <span class="m">$H^{\text{pre}}$</span> combines the streams into the
       sublayer's input, <span class="m">$H^{\text{post}}$</span> spreads its output back over the streams, and
       <span class="m">$H^{\text{res}}$</span> mixes the streams with each other.</figcaption>
@@ -163,7 +193,11 @@
   <p>Ignore the sublayers for a moment and follow only the residual path. After <span class="m">$L$</span>
     sublayers, the embedding has been multiplied by</p>
   <div class="eq">$$P_L = H^{\text{res}}_{L-1} \cdots H^{\text{res}}_1 H^{\text{res}}_0 .$$</div>
-  <p>In the standard residual every factor is 1 and so is the product: the identity path neither amplifies nor shrinks
+  <p>The product does not only act on the embedding. Unrolling the hyper-connection update, every sublayer's
+    output is multiplied by the mixing matrices of all the sublayers after it:</p>
+  <div class="eq">$$X_L = P_{0 \to L}\, X_0 + \sum_{l=0}^{L-1} P_{l+1 \to L}\, {H^{\text{post}}_l}^{\!\top} F_l\big(\mathrm{norm}(h_l)\big), \qquad P_{a \to b} = H^{\text{res}}_{b-1} \cdots H^{\text{res}}_{a}.$$</div>
+  <p>So if the products amplify, every write and, on the way back, every layer's gradient is amplified with them.
+    In the standard residual every factor is 1 and so is the product: the identity path neither amplifies nor shrinks
     the signal. With learned <span class="m">$n \times n$</span> factors that holds only if the product stays near the
     identity, and products of matrices are unforgiving. If every factor scales some direction by
     <span class="m">$1 + \varepsilon$</span>, the product scales it by <span class="m">$(1 + \varepsilon)^L$</span>:
@@ -182,7 +216,7 @@
       </div>
       <svg id="explodeChart" class="chart tall" role="img" aria-label="Gain of a product of random mixing matrices against depth"></svg>
     </div>
-    <figcaption><b>Figure 3.</b> A simulation, not a trained model. Each sublayer's mixing matrix is the identity plus
+    <figcaption><b>Figure 4.</b> A simulation, not a trained model. Each sublayer's mixing matrix is the identity plus
       Gaussian noise of the chosen size (<span class="m">$n = 4$</span>); the curves show the forward Amax gain of the
       product as depth grows, averaged over 64 random draws (bands: 10th to 90th percentile). Unconstrained products
       drift away from 1 and keep growing with depth, faster for larger noise; matrices built from the same noise and
@@ -209,9 +243,17 @@
       permutation matrices: the set contains the identity (no mixing), every reordering of the streams, and all
       averages of them. The constraint removes amplification, not expressiveness.</li>
   </ul>
+  <p>The spectral bound has a short reason. For any matrix, the operator 2-norm is at most the geometric mean of the
+    largest column sum and the largest row sum (Schur's test), and both are 1 here. A doubly stochastic matrix has
+    one more property that matters for streams: it maps the all-ones vector to itself, so it preserves the
+    <em>average</em> of the streams, and on every direction orthogonal to it, the differences between streams, it can
+    only contract or permute. In the 2 × 2 case the set is the segment
+    <span class="m">$\left(\begin{smallmatrix} a &amp; 1-a \\ 1-a &amp; a \end{smallmatrix}\right)$</span>, with eigenvalue 1 on the
+    average and <span class="m">$2a - 1 \in [-1, 1]$</span> on the difference. Mixing can move information between
+    streams but cannot make them larger, which we will see in their measured size.</p>
   <p>The projection is the Sinkhorn–Knopp algorithm: exponentiate the raw entries to make them positive, then
-    alternately divide every row by its sum and every column by its sum. The iteration converges to the doubly
-    stochastic matrix closest to the input in KL divergence; DeepSeek uses 20 iterations, and so do we. It is a
+    alternately divide every row by its sum and every column by its sum (Figure 5). The iteration converges to the
+    doubly stochastic matrix closest to the input in KL divergence; DeepSeek uses 20 iterations, and so do we. It is a
     sequence of differentiable operations, so gradients flow through it. The read and write maps are kept
     non-negative with sigmoids, <span class="m">$H^{\text{pre}} = \sigma(\tilde H^{\text{pre}})$</span> and
     <span class="m">$H^{\text{post}} = 2\sigma(\tilde H^{\text{post}})$</span>, so that streams are combined rather
@@ -222,6 +264,16 @@
     <span class="m">$H^{\text{pre}} = 1/n$</span> (read the mean of the streams), <span class="m">$H^{\text{post}} =
     1$</span>, and mixing logits of 0 on the diagonal and <span class="m">$-4$</span> off it, which Sinkhorn turns into
     0.95 on the diagonal and 0.017 elsewhere.</p>
+
+  <figure class="wide" id="fig-sinkhorn">
+    <div class="panel">
+      <svg id="sinkChart" class="chart tall" role="img" aria-label="Sinkhorn iterations on a 4 by 4 matrix"></svg>
+    </div>
+    <figcaption><b>Figure 5.</b> Sinkhorn–Knopp on a 4 × 4 matrix of random logits (toy numbers). After
+      exponentiating, rows and columns have arbitrary sums (shown at the right of each row and below each column).
+      Normalising rows fixes the rows but breaks the columns; normalising columns fixes them and nearly fixes the
+      rows. After 20 alternations both are 1 to three decimals. Darker cells are larger.</figcaption>
+  </figure>
 
   <h2 id="impl">Implementation</h2>
   <p>Everything lives in <code>minigpt/hyper.py</code>: a <code>HyperConnection</code> module wraps each attention and
@@ -269,7 +321,7 @@
     <div class="panel">
       <svg id="hcCurves" class="chart tall" role="img" aria-label="Validation bits per byte relative to the baseline during training"></svg>
     </div>
-    <figcaption><b>Figure 4.</b> Validation bits per byte of each model minus the baseline's, every 250 steps (32.8M
+    <figcaption><b>Figure 6.</b> Validation bits per byte of each model minus the baseline's, every 250 steps (32.8M
       tokens), on 1M validation tokens. Below zero is better than the baseline.</figcaption>
   </figure>
   <p>HC is ahead from the first evaluation. At 33M tokens it is 0.08 bits per byte better than the baseline, and the
@@ -292,7 +344,7 @@
     <div class="panel">
       <svg id="amaxChart" class="chart" role="img" aria-label="Composite residual gain during training"></svg>
     </div>
-    <figcaption><b>Figure 5.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over
+    <figcaption><b>Figure 7.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over
       the 16 sublayers, during training, measured per token on 4 validation windows and maximised over tokens. 1 is
       neutral.</figcaption>
   </figure>
@@ -301,12 +353,12 @@
       <div class="plabrow"><p class="plab">Mean mixing matrix <span class="m">$H^{\text{res}}$</span> at the end of training, per sublayer</p></div>
       <div id="mixGrid" class="mixgrid"></div>
     </div>
-    <figcaption><b>Figure 6.</b> The learned mixing matrices, averaged over the tokens of 4 validation windows, for
+    <figcaption><b>Figure 8.</b> The learned mixing matrices, averaged over the tokens of 4 validation windows, for
       every sublayer (A: attention, M: MLP) of the HC model (top) and the mHC model (bottom). Row
       <span class="m">$i$</span>, column <span class="m">$j$</span> is the weight with which stream
       <span class="m">$j$</span> enters stream <span class="m">$i$</span>; darker is larger, orange is negative.</figcaption>
   </figure>
-  <p>The two models behave very differently inside. HC's composite gain (Figure 5) jumps from 1 to 44 in the
+  <p>The two models behave very differently inside. HC's composite gain (Figure 7) jumps from 1 to 44 in the
     first 250 steps, the same phase in which the learning rate is highest. At that point a signal can be amplified 44
     times on its way through the 16 mixing matrices. Training survives because gradient clipping at norm 1 absorbs
     the spikes: HC's gradient norm exceeds three times its median 20 times, the last at step 1,270, and the
@@ -314,13 +366,14 @@
     for the whole run, and its backward gain is exactly 1. The last Sinkhorn step normalises columns, so every
     column of each mixing matrix and of their product sums to 1. Rows are only approximately normalised after 20
     iterations, which is why the forward gain sits a little above 1.</p>
-  <p>The learned matrices (Figure 6) show where the mixing happens. Both models mix most at the bottom: HC in its first
+  <p>The learned matrices (Figure 8) show where the mixing happens. Both models mix most at the bottom: HC in its first
     two sublayers, mHC in its first attention layer. HC's first attention layer even subtracts one stream from the others (orange), something a
     doubly stochastic matrix cannot do. Most later sublayers stay close to the identity: the streams mostly run in
     parallel and exchange information at a few places. mHC's matrices are averages of permutations, and some layers
     use exactly that, swapping a quarter or more of one stream's content into another. The stream magnitudes
-    (Figure 1) show the other side of the constraint: mHC can only take weighted averages, so its streams stay small
-    (RMS 2.2 to 6.1), while HC's sit at 10 to 14 in every block. The baseline's single stream grows steadily from
+    (Figure 2) show the other side of the constraint: mHC can only take weighted averages, which preserve the mean
+    of the streams and shrink their differences, so its streams stay small (RMS 2.2 to 6.1), while HC's sit at 10 to
+    14 in every block. The baseline's single stream grows steadily from
     3.7 to 12.7.</p>
 
   <section id="deep" hidden>
@@ -336,7 +389,7 @@
     <div class="panel">
       <svg id="deepAmaxChart" class="chart" role="img" aria-label="Composite residual gain during training, 24 blocks"></svg>
     </div>
-    <figcaption><b>Figure 7.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over 48
+    <figcaption><b>Figure 9.</b> Forward (solid) and backward (dashed) Amax gain of the composite residual map over 48
       sublayers, during training of the 24-block models.</figcaption>
   </figure>
   <p>Depth makes both effects larger. HC's composite gain peaks at 471, ten times its peak at 8 blocks, and still
@@ -380,6 +433,7 @@ uv run pytest tests/test_hyper.py</code></pre><button type="button" id="copy">Co
     <li>R. Xiong et al. <a href="https://arxiv.org/abs/2002.04745">On layer normalization in the transformer architecture</a>, 2020.</li>
     <li>R. Sinkhorn and P. Knopp. Concerning nonnegative matrices and doubly stochastic matrices, <i>Pacific Journal of Mathematics</i>, 1967.</li>
     <li>G. Birkhoff. Tres observaciones sobre el álgebra lineal, <i>Universidad Nacional de Tucumán Revista</i>, 1946.</li>
+    <li>A. Veit, M. Wilber and S. Belongie. <a href="https://arxiv.org/abs/1605.06431">Residual networks behave like ensembles of relatively shallow networks</a>, 2016.</li>
     <li>N. Elhage et al. <a href="https://transformer-circuits.pub/2021/framework/index.html">A mathematical framework for transformer circuits</a>, 2021.</li>
   </ol>
 
@@ -393,6 +447,7 @@ uv run pytest tests/test_hyper.py</code></pre><button type="button" id="copy">Co
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
+<script defer src="hyper-figs.js"></script>
 <script defer src="hyper.js"></script>
 </body>
 </html>
