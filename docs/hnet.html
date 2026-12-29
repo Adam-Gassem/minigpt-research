@@ -41,6 +41,7 @@
     <li><a href="#ssm">State space models</a></li>
     <li><a href="#setup">A fair comparison</a></li>
     <li><a href="#results">Results</a></li>
+    <li><a href="#control">Is it the router?</a></li>
     <li><a href="#chunks">What it chose as tokens</a></li>
     <li><a href="#limits">Limits</a></li>
     <li><a href="#reproduce">Reproduce</a></li>
@@ -67,8 +68,11 @@
       tokens of text) it reaches <b>1.545 bits per byte against the baseline's 1.268</b>, a gap of 0.28 that stops
       shrinking after the first third of training. The router learns the compression it is asked for, 5.9 bytes per
       chunk, within 250 steps, but at this budget its chunks are not words: boundaries fall almost everywhere,
-      with only a mild preference for punctuation. Learned tokenization is the one technique in this series that
-      loses clearly at our scale, in line with the paper, where H-Net needs about 100B bytes to overtake BPE.</p>
+      with only a mild preference for punctuation. A control with the router replaced by a fixed rule, a chunk at
+      every word, reaches 1.496: better than the learned router by 0.049, but still 0.23 behind BPE. Most of the
+      cost is in reading bytes at all, not in learning where to cut them. Learned tokenization is the one technique
+      in this series that loses clearly at our scale, in line with the paper, where H-Net needs about 100B bytes
+      to overtake BPE.</p>
   </section>
 
   <h2 id="tokens">Why tokenize at all</h2>
@@ -237,7 +241,8 @@
       <svg id="hnetCurves" class="chart tall" role="img" aria-label="Validation bits per byte during training"></svg>
     </div>
     <figcaption><b>Figure 5.</b> Validation bits per byte against the amount of text read, measured in GPT-2 tokens
-      of text (bytes ÷ 4.44), for the BPE baseline and the H-Net.</figcaption>
+      of text (bytes ÷ 4.44), for the BPE baseline, the H-Net, and the same H-Net with chunks fixed at word starts
+      (see below).</figcaption>
   </figure>
   <div id="resultsText">
     <p>H-Net loses by 0.276 bits per byte, 22% more bits for the same text. Figure 5 shows how the gap behaves: it
@@ -263,6 +268,22 @@
   <div class="tablewrap"><table class="res" id="sweepTable"></table></div>
   <p><b>Table 3.</b> Learning-rate check after 100M tokens of text: the 8-block H-Net at three base learning
     rates (encoder and decoder at twice that), and the BPE baseline's sweep from Part 3.</p>
+
+  <h2 id="control">Is it the router?</h2>
+  <p>The gap mixes two costs: building chunk vectors from bytes, and learning where the chunks are. To separate
+    them we trained the same 14-block H-Net once more with the router switched off. A chunk now starts at every
+    word: the first letter or digit after a space, punctuation or a line break, the rule SpaceByte uses (Slagle
+    2024). There is no ratio loss, and every boundary is certain, so the smoothing passes each chunk through
+    unchanged and the straight-through factor is exactly 1. On our validation text this rule gives 5.86 bytes per
+    chunk, the same as the learned router, so the main network does the same work.</p>
+  <p>The fixed segmentation reaches <b>1.496</b> bits per byte, 0.049 better than the learned router (1.545) and
+    0.228 behind BPE (1.268). For the first 250 steps the two H-Nets are level; after that the gap between them
+    grows steadily to the end of training (Figure 5). So at our scale learning the segmentation costs something,
+    but only about a sixth of the total gap: five sixths remain with a sensible fixed segmentation. The main
+    cost is reading bytes, not choosing chunks: a BPE token's embedding is a table lookup trained on every
+    occurrence of the token, while the H-Net must assemble the same information with its encoder from a few
+    bytes, and 1.3B bytes are not enough to do it as well. The paper reports the opposite order at scale, with
+    the learned router ahead of SpaceByte-style fixed chunks; our run is two orders of magnitude smaller.</p>
 
   <h2 id="chunks">What it chose as tokens</h2>
   <figure class="wide" id="fig-chunks">
@@ -314,11 +335,13 @@
   <h2 id="reproduce">Reproduce</h2>
   <div class="cmd"><pre id="cmd"><code>uv run python -m minigpt.bytes_data                      # decode the shards to bytes (~20 s)
 uv run python -m minigpt.pretrain configs/hnet/hnet.toml --wandb
+uv run python -m minigpt.pretrain configs/hnet/hnet-space.toml --wandb   # fixed word-start chunks
 uv run python -m minigpt.techniques_report
 uv run pytest tests/test_mamba.py tests/test_hnet.py tests/test_bytes_data.py</code></pre><button type="button" id="copy">Copy</button></div>
 
   <h2 class="refh">References</h2>
   <ol class="refs">
+    <li>K. Slagle. <a href="https://arxiv.org/abs/2404.14408">SpaceByte: towards deleting tokenization from large language modeling</a>, 2024.</li>
     <li>S. Hwang, B. Wang and A. Gu. <a href="https://arxiv.org/abs/2507.07955">Dynamic chunking for end-to-end hierarchical sequence modeling</a>, 2025.</li>
     <li>T. Dao and A. Gu. <a href="https://arxiv.org/abs/2405.21060">Transformers are SSMs: generalized models and efficient algorithms through structured state space duality</a>, 2024.</li>
     <li>A. Gu and T. Dao. <a href="https://arxiv.org/abs/2312.00752">Mamba: linear-time sequence modeling with selective state spaces</a>, 2023.</li>

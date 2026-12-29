@@ -41,6 +41,7 @@ to GPT-2's components:
 | | 4 blocks × 4 / 16 blocks | 1.2835 / 1.2415 | +0.015 / −0.027 | 125k / 123k | FLOPs (vs each other) |
 | H-Net (bytes, learned chunks) | 1 stage, 14 main blocks | 1.5447 | +0.276 | 245k bytes/s (baseline 850k) | FLOPs per byte, ≈params |
 | | 1 stage, 8 main blocks | 1.5640 | +0.296 | 278k bytes/s | main network = baseline (74% FLOPs) |
+| | 14 main blocks, chunks fixed at word starts | 1.4959 | +0.228 | 251k bytes/s | same model, no router |
 
 What we found:
 - **HC** improves the baseline at a fixed token budget, and more at 24 blocks, even though
@@ -57,8 +58,10 @@ What we found:
 - **H-Net** learns its target compression (5.9 bytes per chunk) within 250 steps, but
   trails BPE by 0.28 bits per byte at matched FLOPs, a gap that stays flat for the last two
   thirds of training. Its boundaries are not words: a byte inside a word is as likely to
-  start a chunk as one after a space; only punctuation stands out. The paper needs ~100B
-  bytes for H-Net to overtake BPE; we trained on 1.3B.
+  start a chunk as one after a space; only punctuation stands out. With the router
+  replaced by a chunk at every word, the gap shrinks only to 0.23: most of the cost is in
+  reading bytes, not in learning the segmentation. The paper needs ~100B bytes for H-Net
+  to overtake BPE; we trained on 1.3B.
 - Zero-shot HellaSwag is at chance (25–26%) for every model: at this scale only the
   validation loss separates them.
 

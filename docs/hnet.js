@@ -14,7 +14,7 @@
 
   function start(D) {
     const byName = Object.fromEntries((D.runs ?? []).map((r) => [r.name, r]));
-    const base = byName[BASE], hnet = byName[HNET], main8 = byName["fineweb-hnet-main8-s0"];
+    const base = byName[BASE], hnet = byName[HNET], main8 = byName["fineweb-hnet-main8-s0"], space = byName["fineweb-hnet-space-s0"];
     const perByte = (r) => (r.arch === "hnet" ? r.flops_per_token : r.flops_per_token / BYTES_PER_TOKEN);
     const bytesPerS = (r) => (r.arch === "hnet" ? r.tokens_per_s : r.tokens_per_s * BYTES_PER_TOKEN);
 
@@ -36,9 +36,9 @@
     if (base && hnet) {
       $("hnetTable").innerHTML =
         `<thead><tr><th>Model</th><th>Val bits per byte</th><th>Δ</th><th>Params</th><th>FLOPs per byte</th><th>Bytes per position</th><th>Bytes/s</th><th>Time</th></tr></thead><tbody>` +
-        [[base, "BPE baseline", BYTES_PER_TOKEN], [hnet, `H-Net, ${hnet.n_layer} main blocks`, hnet.bytes_per_chunk], ...(main8 ? [[main8, "H-Net, 8 main blocks", main8.bytes_per_chunk]] : [])].map(([r, name, bpp], i) =>
+        [[base, "BPE baseline", BYTES_PER_TOKEN], [hnet, `H-Net, ${hnet.n_layer} main blocks`, hnet.bytes_per_chunk], ...(space ? [[space, "same, chunks fixed at word starts", space.bytes_per_chunk]] : []), ...(main8 ? [[main8, "H-Net, 8 main blocks", main8.bytes_per_chunk]] : [])].map(([r, name, bpp], i) =>
           `<tr${i === 1 ? ' class="hl"' : ""}><td>${name}</td><td>${r.final_bpb.toFixed(4)}</td><td>${i ? signed(r.final_bpb - base.final_bpb) : ""}</td><td>${(r.n_params / 1e6).toFixed(1)}M</td><td>${(perByte(r) / 1e6).toFixed(1)}M</td><td>${bpp.toFixed(2)}</td><td>${Math.round(bytesPerS(r) / 1e3)}k</td><td>${Math.round(r.wall_time_s / 60)} min</td></tr>`).join("") + "</tbody>";
-      observe($("hnetCurves"), () => drawCurves(base, hnet));
+      observe($("hnetCurves"), () => drawCurves(base, hnet, space));
     }
 
     // table 3: learning-rate check
@@ -77,13 +77,14 @@
     }
   }
 
-  function drawCurves(base, hnet) {
+  function drawCurves(base, hnet, space) {
     const svg = $("hnetCurves"), [w, h] = size(svg);
     if (!w) return;
     const l = 52, r = 130, t = 20, b = 34;
     const series = [
       [base, base.eval.tokens, "BPE baseline", ACC],
       [hnet, hnet.eval.tokens.map((x) => x / BYTES_PER_TOKEN), "H-Net", NEG],
+      ...(space ? [[space, space.eval.tokens.map((x) => x / BYTES_PER_TOKEN), "word chunks", C3]] : []),
     ];
     const xmax = Math.max(...series.map(([, xs]) => xs.at(-1)));
     const vals = series.flatMap(([run]) => run.eval.bpb.slice(1));
