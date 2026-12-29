@@ -92,10 +92,11 @@
     <div class="panel">
       <svg id="hnetDiagram" class="chart tall" role="img" aria-label="H-Net architecture"></svg>
     </div>
-    <figcaption><b>Figure 1.</b> A one-stage H-Net. A small encoder reads every byte. A router marks where chunks
-      begin, and only the vectors at those positions go to the main network, a transformer that runs about once
-      per word. Its outputs are smoothed, copied back to every byte of their chunk, added to a residual from the
-      encoder, and a small decoder predicts the next byte.</figcaption>
+    <figcaption><b>Figure 1.</b> Our one-stage H-Net, read from the bottom up, after the style of the paper's
+      Figure 1. The bars are the trained model's real boundary probabilities on this sentence: where one crosses
+      0.5 (orange) a chunk begins, and only that position's encoder vector goes up to the main network, which sees
+      a sequence several times shorter. Each chunk's output is smoothed, copied back to every byte of the chunk,
+      added to a residual straight from the encoder (dashed), and the decoder predicts the next byte (top row).</figcaption>
   </figure>
   <p>The model has three networks. The <b>encoder</b> turns each byte into a vector that knows its local context.
     The <b>main network</b>, by far the largest, works on chunks: one vector per chunk, so if chunks average
@@ -114,6 +115,17 @@
     new begins. The router is causal (it uses only <span class="m">$t$</span> and <span class="m">$t - 1$</span>),
     so the model can still generate text byte by byte. We start <span class="m">$W_q$</span> and
     <span class="m">$W_k$</span> at the identity: at initialisation the router compares raw encoder states.</p>
+  <figure class="wide" id="fig-dc">
+    <div class="panel">
+      <svg id="dcDiagram" class="chart tall" role="img" aria-label="The four steps of dynamic chunking"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> Dynamic chunking in four steps, on a toy example (the numbers are made up; colours
+      stand for vectors). ① The router scores every byte. ② The vectors at boundaries form the main network's
+      input. ③ After the main network, each chunk's output is blended with the previous chunk's in proportion to
+      how unsure its boundary was: the "c" of "cat" starts a chunk with p = 0.55, so almost half of its vector is
+      "big"'s. ④ Every byte receives its chunk's vector, multiplied by a factor that is 1 in the forward pass but
+      carries the router's confidence c_t in the backward pass.</figcaption>
+  </figure>
   <p>The vectors at boundaries are gathered into a shorter sequence. Each sequence in a batch has a different
     number of chunks, so we pad the chunk sequences to a common length after the last real chunk; with causal
     layers the padding never affects a real chunk.</p>
@@ -166,13 +178,36 @@
     previous word; a letter in the middle of a word can accumulate. Unlike attention, which keeps every past
     position, the past is compressed into a fixed-size state, which is exactly what building a chunk
     representation needs.</p>
+  <figure class="wide" id="fig-mamba">
+    <div class="panel" style="overflow-x:auto">
+      <svg id="mambaDiagram" class="chart" role="img" aria-label="A Mamba-2 layer"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> One Mamba-2 layer, as we implemented it (after Figure 6 of Dao &amp; Gu 2024). A
+      single projection produces the gate z, the input x with the write and read vectors B and C, and the step
+      size Δ. A short causal convolution mixes neighbouring bytes, the selective scan carries information along
+      the sequence, and the output is gated by z, normalised and projected back. In the H-Net's encoder and
+      decoder, layers are stacked with a residual connection and no MLP.</figcaption>
+  </figure>
   <p>Unrolling the recurrence gives a form that runs on tensor cores. With
     <span class="m">$a_r = \Delta_r A$</span>,</p>
   <div class="eq">$$y_t = \sum_{s \le t} \exp\!\Big(\sum_{r=s+1}^{t} a_r\Big)\, (C_t^\top B_s)\, \Delta_s\, x_s + D x_t,$$</div>
   <p>a causal attention whose scores <span class="m">$C_t^\top B_s$</span> are multiplied by a decay mask. Mamba-2's
     SSD algorithm (Dao &amp; Gu 2024) splits the sequence into chunks of 64 positions: inside each chunk it
     computes this masked attention exactly, as a small matrix product; between chunks it carries only the state.
-    Everything is a matrix multiplication, so a few dozen lines of PyTorch run without a custom CUDA kernel. Our
+    Figure 4 shows the two parts as blocks of one matrix.</p>
+  <figure class="wide" id="fig-ssd">
+    <div class="panel">
+      <svg id="ssdDiagram" class="chart tall" role="img" aria-label="The SSD algorithm as a block matrix, and a decay mask"></svg>
+    </div>
+    <figcaption><b>Figure 4.</b> Left: a Mamba-2 layer computes <span class="m">$y = Mx$</span> with a lower-triangular
+      matrix <span class="m">$M_{ts} = e^{a_{s+1} + \dots + a_t}\, C_t^\top B_s$</span>. SSD cuts it into chunks: the
+      blocks on the diagonal are computed directly, like a small masked attention; every block below the diagonal
+      factors through the state (its rank is at most the state size), so it is computed by passing one state from
+      chunk to chunk. Right: the decay factor alone, on a few bytes, with an illustrative step size that is large
+      at spaces: a space nearly erases the state, so each word starts fresh. This is the kind of selective
+      forgetting a byte encoder can learn.</figcaption>
+  </figure>
+  <p>Everything is a matrix multiplication, so a few dozen lines of PyTorch run without a custom CUDA kernel. Our
     tests check the chunked version against the step-by-step recurrence for several chunk sizes. Each layer also
     has a short causal convolution before the scan and a gated normalisation after it, as in the reference
     implementation; in H-Net's encoder and decoder a layer is this mixer alone, without an MLP.</p>
@@ -201,11 +236,11 @@
     <div class="panel">
       <svg id="hnetCurves" class="chart tall" role="img" aria-label="Validation bits per byte during training"></svg>
     </div>
-    <figcaption><b>Figure 2.</b> Validation bits per byte against the amount of text read, measured in GPT-2 tokens
+    <figcaption><b>Figure 5.</b> Validation bits per byte against the amount of text read, measured in GPT-2 tokens
       of text (bytes ÷ 4.44), for the BPE baseline and the H-Net.</figcaption>
   </figure>
   <div id="resultsText">
-    <p>H-Net loses by 0.276 bits per byte, 22% more bits for the same text. Figure 2 shows how the gap behaves: it
+    <p>H-Net loses by 0.276 bits per byte, 22% more bits for the same text. Figure 5 shows how the gap behaves: it
       opens in the first 500 steps, while the router is still settling, peaks at 0.32, then stays almost exactly at
       0.28 for the last 1,500 steps. Both models improve at the same rate per byte read; H-Net never makes up its
       slow start. Nothing in these curves suggests a crossover within a budget we could afford.</p>
@@ -236,7 +271,7 @@
         <input type="range" id="chunkSlider" min="0" max="0" value="0" aria-label="Training step"></div>
       <div id="chunkView" class="chunkview"></div>
     </div>
-    <figcaption><b>Figure 3.</b> The first 600 bytes of the validation set, cut where the router places boundaries.
+    <figcaption><b>Figure 6.</b> The first 600 bytes of the validation set, cut where the router places boundaries.
       Each chunk is one position for the main network. Drag the slider to see the segmentation during
       training.</figcaption>
   </figure>
@@ -244,17 +279,17 @@
     <div class="panel">
       <svg id="ratioChart" class="chart" role="img" aria-label="Bytes per chunk during training"></svg>
     </div>
-    <figcaption><b>Figure 4.</b> Average bytes per chunk on the validation set during training (log scale), against
+    <figcaption><b>Figure 7.</b> Average bytes per chunk on the validation set during training (log scale), against
       the target of 6 and GPT-2's 4.44 bytes per token.</figcaption>
   </figure>
   <div id="chunksText">
     <p>Compression is the easy part. At initialisation, where the router compares raw encoder states, chunks
       average 2.3 bytes. In a short test run we saw the first hundred steps swing between almost every byte and
       almost none being a boundary; by the first evaluation at step 250 the router is on target, and from there to
-      the end it stays between 5.8 and 6.2 bytes per chunk (Figure 4). The
+      the end it stays between 5.8 and 6.2 bytes per chunk (Figure 7). The
       ratio loss does its job; the paper's models settle below the target (4.7–4.8), ours sits right on it.</p>
     <p>What the chunks are is more surprising. In the paper, boundaries fall mostly at spaces and word starts, so
-      chunks look like words. Ours do not (Figure 3): "Spoilers for the W|e|ek |of Fe|bru|ar|y", one-byte chunks
+      chunks look like words. Ours do not (Figure 6): "Spoilers for the W|e|ek |of Fe|bru|ar|y", one-byte chunks
       next to 19-byte ones. Table 4 counts where boundaries fall on 24 random validation sequences.</p>
     <div class="tablewrap"><table class="res" id="boundaryTable"></table></div>
     <p><b>Table 4.</b> Which kind of byte starts a chunk, on 109k validation bytes. A word is a run of ASCII
@@ -301,6 +336,7 @@ uv run pytest tests/test_mamba.py tests/test_hnet.py tests/test_bytes_data.py</c
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
+<script defer src="hnet-figs.js"></script>
 <script defer src="hnet.js"></script>
 </body>
 </html>

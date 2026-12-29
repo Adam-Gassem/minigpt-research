@@ -67,7 +67,7 @@ def checkpoint_diagnostics(run_dir: Path) -> dict | None:
 def hnet_boundaries(run_dir: Path, n_windows: int = 24) -> dict | None:
     """Where a trained H-Net's boundaries fall, on random validation windows (CPU)."""
     from minigpt import bytes_data
-    from minigpt.hnet import HNet, boundary_classes
+    from minigpt.hnet import HNet, boundary_classes, route
 
     ckpt_path = run_dir / "model.pt"
     if not ckpt_path.exists():
@@ -81,7 +81,14 @@ def hnet_boundaries(run_dir: Path, n_windows: int = 24) -> dict | None:
     val = bytes_data.val_windows(cfg.data_dir, cfg.val_tokens, cfg.block_size)
     idx = val[torch.randperm(len(val), generator=torch.Generator().manual_seed(0))[:n_windows], :-1]
     b = torch.cat([model.boundaries(idx[i : i + 4]) for i in range(0, n_windows, 4)])
-    return {"bytes_per_chunk": b.numel() / b.sum().item(), "classes": boundary_classes(idx, b)}
+    # boundary probabilities on one short passage, for the architecture figure
+    text = "The researchers found that the model learned to split words into chunks."
+    ex = torch.tensor([list(text.encode())])
+    with torch.no_grad():
+        x = model.encoder(model.embed(ex))
+        p, _ = route(x, model.w_q, model.w_k)
+    return {"bytes_per_chunk": b.numel() / b.sum().item(), "classes": boundary_classes(idx, b),
+            "example": {"text": text, "p": [round(v, 3) for v in p[0].tolist()]}}  # fmt: skip
 
 
 def posttrain_log(run_dir: Path) -> dict | None:

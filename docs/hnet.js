@@ -11,45 +11,6 @@
   const BYTES_PER_TOKEN = 4.4361; // GPT-2 on our validation text
   const BASE = "fineweb-swiglu-s0", HNET = "fineweb-hnet-s0";
 
-  // ---------- figure 1: architecture ----------
-  function drawDiagram() {
-    const svg = $("hnetDiagram"), [w, h] = size(svg);
-    if (!w) return;
-    const text = "the cat sat on";
-    const n = text.length, l = 70, r = 20, cell = Math.min(34, (w - l - r) / n);
-    const x0 = l + (w - l - r - cell * n) / 2, X = (i) => x0 + (i + 0.5) * cell;
-    const rows = { bytes: h - 26, enc: h - 82, main: 96, dec: 40 };
-    const bounds = [...text].map((c, i) => i === 0 || text[i - 1] === " ");
-    let s = "";
-    const box = (x, y, bw, bh, col, op = 0.18) =>
-      `<rect x="${x}" y="${y}" width="${bw}" height="${bh}" rx="5" fill="${col}" fill-opacity="${op}" stroke="${col}" stroke-opacity="0.7"/>`;
-    const label = (y, t) => txt(8, y + 4, t, "start", 0.65, 11);
-    s += label(rows.bytes, "bytes") + label(rows.enc, "encoder") + label(rows.main, "main") + label(rows.dec, "decoder");
-    // byte row and encoder row
-    [...text].forEach((c, i) => {
-      s += box(X(i) - cell * 0.42, rows.bytes - 12, cell * 0.84, 22, "currentColor", 0.04);
-      s += txt(X(i), rows.bytes + 4, c === " " ? "␣" : esc(c), "middle", 0.9, 12);
-      s += box(X(i) - cell * 0.42, rows.enc - 11, cell * 0.84, 22, ACC, bounds[i] ? 0.45 : 0.15);
-      s += `<line x1="${X(i)}" x2="${X(i)}" y1="${rows.bytes - 13}" y2="${rows.enc + 12}" stroke="currentColor" stroke-opacity="0.25"/>`;
-    });
-    // chunks: one main-network vector per chunk, drawn above the chunk's first byte
-    const starts = bounds.map((b, i) => (b ? i : -1)).filter((i) => i >= 0);
-    starts.forEach((st, k) => {
-      const end = k + 1 < starts.length ? starts[k + 1] : n;
-      s += `<path d="M${X(st)},${rows.enc - 12} C${X(st)},${(rows.enc + rows.main) / 2} ${X(st)},${(rows.enc + rows.main) / 2} ${X(st)},${rows.main + 14}" fill="none" stroke="${NEG}" stroke-opacity="0.8" stroke-width="1.6"/>`;
-      s += box(X(st) - cell * 0.42, rows.main - 13, cell * 0.84, 26, NEG, 0.35);
-      // dechunk: copied back to every byte of the chunk
-      for (let i = st; i < end; i++)
-        s += `<line x1="${X(st)}" x2="${X(i)}" y1="${rows.main - 14}" y2="${rows.dec + 12}" stroke="${C3}" stroke-opacity="0.5"/>`;
-    });
-    s += `<rect x="${x0 - 6}" y="${rows.main - 20}" width="${cell * n + 12}" height="40" rx="8" fill="none" stroke="${NEG}" stroke-opacity="0.35" stroke-dasharray="4 3"/>`;
-    [...text].forEach((c, i) => (s += box(X(i) - cell * 0.42, rows.dec - 11, cell * 0.84, 22, C3, 0.2)));
-    s += txt(w - r, rows.enc + 30, "router: a chunk starts where p ≥ 0.5 (dark cells)", "end", 0.55, 10);
-    s += txt(w - r, rows.main + 32, "transformer over 4 chunk vectors instead of 14 bytes", "end", 0.55, 10);
-    s += txt(w - r, rows.dec - 18, "smoothed, copied back to each byte, + encoder residual", "end", 0.55, 10);
-    svg.innerHTML = s;
-  }
-  observe($("hnetDiagram"), drawDiagram);
 
   function start(D) {
     const byName = Object.fromEntries((D.runs ?? []).map((r) => [r.name, r]));
