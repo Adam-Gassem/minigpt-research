@@ -232,10 +232,40 @@
   <p>The parts train at different rates. Following the paper, the encoder, router and decoder use twice the main
     network's learning rate: they see every byte, so their gradients average over 4–6 times more positions per
     step. We checked the base learning rate with a short sweep, as we did for the baseline in Part 3.</p>
+  <p>Table 2 shows where the compute goes, by the same counting rule as Table 1, at the 5.86 bytes per chunk the
+    trained model settles at. The encoder and decoder hold 7% of the parameters but do 31% of the work, because
+    they run on every byte; the main network holds 92% of the parameters and does two thirds of the work, because
+    it runs on one position in six. The same 14 blocks run on every byte would cost 270M FLOPs per byte for their
+    weights alone, three and a half times the whole H-Net, and about 465M with attention over 4,544 positions. This is the trade the architecture makes, and the reason its byte-level layers must be
+    small and cheap per position. A Mamba-2 layer's cost per byte does not depend on the sequence length; an
+    attention layer at width 256 over 4,544 bytes would spend about 7M FLOPs per byte on the attention products
+    alone, more than twice a whole Mamba-2 layer (3M).</p>
+  <div class="tablewrap"><table class="res">
+    <thead><tr><th>Part</th><th>Runs on</th><th>Parameters</th><th>Training FLOPs per byte</th><th>Share</th></tr></thead>
+    <tbody>
+      <tr><td>encoder, 4 Mamba-2 layers</td><td>every byte</td><td>1.7M</td><td>11.9M</td><td>15.5%</td></tr>
+      <tr class="hl"><td>main network, 14 blocks</td><td>one vector per chunk</td><td>45.0M</td><td>51.8M</td><td>67.0%</td></tr>
+      <tr><td>decoder, 4 Mamba-2 layers</td><td>every byte</td><td>1.7M</td><td>11.9M</td><td>15.5%</td></tr>
+      <tr><td>router, residual, output layer</td><td>every byte</td><td>0.3M</td><td>1.6M</td><td>2.0%</td></tr>
+      <tr><td><b>total</b></td><td></td><td><b>48.8M</b></td><td><b>77.2M</b></td><td></td></tr>
+    </tbody>
+  </table></div>
+  <p><b>Table 2.</b> Parameters and training FLOPs per byte of each part of the 14-block H-Net (6 FLOPs per weight
+    per position, plus attention over chunk positions and the Mamba-2 scan products), at 5.86 bytes per chunk.
+    The byte embedding, a lookup, is not counted.</p>
+  <p><b>Generating text.</b> Everything in the H-Net is causal, so it generates byte by byte like any language
+    model. In principle each step is cheap: the encoder's Mamba-2 layers carry a fixed-size state from byte to byte,
+    the router needs only the current and previous encoder outputs, and the main network takes a new step, with a
+    cache over past chunks, only when the router starts a chunk; between boundaries the decoder reuses the last
+    chunk's output. Our sampler does not implement this and simply recomputes the whole prefix for every new byte,
+    which is fine for the short samples we print.</p>
+  <p><b>More stages.</b> The main network of an H-Net can itself be an H-Net: a second encoder and router chunk the
+    chunks, so the innermost network runs on units of a dozen or more bytes. The paper's best models use two stages.
+    We built and trained only the one-stage model.</p>
 
   <h2 id="results">Results</h2>
   <div class="tablewrap"><table class="res" id="hnetTable"></table></div>
-  <p><b>Table 2.</b> Final validation bits per byte on the same 46.5M bytes, after the same text.</p>
+  <p><b>Table 3.</b> Final validation bits per byte on the same 46.5M bytes, after the same text.</p>
   <figure class="wide" id="fig-curves">
     <div class="panel">
       <svg id="hnetCurves" class="chart tall" role="img" aria-label="Validation bits per byte during training"></svg>
@@ -261,12 +291,12 @@
     <p>Size helps, but little: with the baseline's 8 blocks (29.5M parameters, 74% of the FLOPs) H-Net
       reaches 1.564, only 0.019 worse than with 14. The extra depth buys a small fraction of the gap; the deficit
       is in how the model reads bytes, not in the size of its main network.</p>
-    <p>The learning rate is not the problem (Table 3): across a 4× range the 8-block H-Net moves by only 0.02
+    <p>The learning rate is not the problem (Table 4): across a 4× range the 8-block H-Net moves by only 0.02
       bits per byte, with no trend, while trailing the baseline's sweep by more than 0.3 at every point. All our
       runs use 3e−3, like the rest of the series.</p>
   </div>
   <div class="tablewrap"><table class="res" id="sweepTable"></table></div>
-  <p><b>Table 3.</b> Learning-rate check after 100M tokens of text: the 8-block H-Net at three base learning
+  <p><b>Table 4.</b> Learning-rate check after 100M tokens of text: the 8-block H-Net at three base learning
     rates (encoder and decoder at twice that), and the BPE baseline's sweep from Part 3.</p>
 
   <h2 id="control">Is it the router?</h2>
@@ -311,9 +341,9 @@
       ratio loss does its job; the paper's models settle below the target (4.7–4.8), ours sits right on it.</p>
     <p>What the chunks are is more surprising. In the paper, boundaries fall mostly at spaces and word starts, so
       chunks look like words. Ours do not (Figure 6): "Spoilers for the W|e|ek |of Fe|bru|ar|y", one-byte chunks
-      next to 19-byte ones. Table 4 counts where boundaries fall on 24 random validation sequences.</p>
+      next to 19-byte ones. Table 5 counts where boundaries fall on 24 random validation sequences.</p>
     <div class="tablewrap"><table class="res" id="boundaryTable"></table></div>
-    <p><b>Table 4.</b> Which kind of byte starts a chunk, on 109k validation bytes. A word is a run of ASCII
+    <p><b>Table 5.</b> Which kind of byte starts a chunk, on 109k validation bytes. A word is a run of ASCII
       letters. P(boundary) is the probability that a byte of that kind starts a chunk; the average is
       1/5.9 = 0.17.</p>
     <p>If chunks were words, a space or a word start would almost always begin one. Instead the probabilities are
