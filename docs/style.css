@@ -386,7 +386,7 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
   .tokwrap { grid-template-columns: minmax(0, 1fr); }
   #isoChart { margin-top: 8px; }
 }
-.tablewrap { overflow-x: auto; margin: 8px 0 20px; }
+.tablewrap { position: relative; overflow-x: auto; margin: 8px 0 20px; }
 .tablewrap .res { margin: 0; min-width: 520px; }
 
 /* Part 4: hyper-connections */

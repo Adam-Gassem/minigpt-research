@@ -85,6 +85,16 @@
       passing unit test) and the model is trained to get more answers right, the recipe behind reasoning models such
       as DeepSeek-R1 (with GRPO, Shao et al., 2024).</li>
   </ol>
+  <figure class="wide" id="fig-pipeline">
+    <div class="panel" style="overflow-x:auto">
+      <svg id="pipeDiagram" class="chart" role="img" aria-label="The three families of post-training"></svg>
+    </div>
+    <figcaption><b>Figure 1.</b> Where each method gets its signal. All three start from an SFT model. Classic RLHF
+      first trains a reward model on human comparisons, then optimises the policy against it with PPO. DPO uses the
+      same comparisons but turns them directly into a loss on the policy. RL with verifiable rewards replaces the
+      learned reward by a program that checks the answer, and is usually optimised with GRPO. We compare SFT, DPO
+      and GRPO; the reward model of classic RLHF is not needed when answers can be checked.</figcaption>
+  </figure>
 
   <h2 id="task">A task with an answer</h2>
   <p>Comparing post-training methods needs a measurable target. Open-ended chat quality needs human or model judges,
@@ -114,6 +124,88 @@
     demonstrations are the expensive part, which is why the next two methods learn from cheaper signals: a preference
     between two of the model's own answers, or a check of whether an answer is right.</p>
 
+  <h2 id="rl">Reinforcement learning, from the start</h2>
+  <p>Supervised learning is told the right answer. Reinforcement learning is only told how good its own answer
+    was, after giving it. The vocabulary comes from control and games, but maps directly onto a language model:</p>
+  <div class="tablewrap"><table class="res" id="rlTable">
+    <thead><tr><th>RL term</th><th>Meaning</th><th>In our experiment</th></tr></thead>
+    <tbody>
+      <tr><td>policy <span class="m">$\pi_\theta$</span></td><td>what chooses actions</td><td>the language model, with weights <span class="m">$\theta$</span></td></tr>
+      <tr><td>state</td><td>what the policy sees</td><td>the prompt and the tokens generated so far</td></tr>
+      <tr><td>action</td><td>one decision</td><td>the next token</td></tr>
+      <tr><td>episode, trajectory <span class="m">$y$</span></td><td>a sequence of actions until the end</td><td>one complete answer, up to end-of-text</td></tr>
+      <tr><td>reward <span class="m">$r(x, y)$</span></td><td>a score for the episode</td><td>1 if the sum is right, 0 otherwise, given once at the end</td></tr>
+      <tr><td>objective <span class="m">$J(\theta)$</span></td><td>expected reward</td><td>the probability of answering correctly when sampling</td></tr>
+    </tbody>
+  </table></div>
+  <p><b>Table 1.</b> Reinforcement-learning vocabulary applied to a language model.</p>
+  <p>The objective is the reward averaged over the answers the model itself produces:</p>
+  <div class="eq">$$J(\theta) = \mathbb{E}_{x \sim \mathcal{D}}\; \mathbb{E}_{y \sim \pi_\theta(\cdot \mid x)} \big[r(x, y)\big] = \mathbb{E}_x \sum_{y} \pi_\theta(y \mid x)\, r(x, y).$$</div>
+  <p>Read: draw a problem, let the model answer it, check the answer, and average. With a 0/1 reward,
+    <span class="m">$J$</span> is exactly the model's sampled accuracy. Two things stop us from maximising it with
+    ordinary backpropagation. The reward is computed by a program (here, integer addition and a comparison), so it
+    has no gradient. And the answer <span class="m">$y$</span> is <em>sampled</em>: changing
+    <span class="m">$\theta$</span> slightly does not change which tokens were drawn, so there is no path from the
+    reward back to the weights through <span class="m">$y$</span>. What does depend smoothly on
+    <span class="m">$\theta$</span> is the <em>probability</em> of each answer, and that is enough.</p>
+
+  <h2 id="pg">The policy gradient</h2>
+  <p>Differentiate <span class="m">$J$</span> for one prompt. The reward does not depend on
+    <span class="m">$\theta$</span>; only the probabilities do:</p>
+  <div class="eq">$$\nabla_\theta J = \sum_y r(x, y)\, \nabla_\theta \pi_\theta(y \mid x) = \sum_y r(x, y)\, \pi_\theta(y \mid x)\, \nabla_\theta \log \pi_\theta(y \mid x) = \mathbb{E}_{y \sim \pi_\theta}\big[r(x, y)\, \nabla_\theta \log \pi_\theta(y \mid x)\big].$$</div>
+  <p>The middle step is the <em>log-derivative trick</em>, <span class="m">$\nabla \pi = \pi\, \nabla \log \pi$</span>.
+    It turns a sum over every possible answer, which we cannot compute, into an average over answers the model
+    samples, which we can estimate. This is REINFORCE (Williams 1992): sample answers, and take a gradient step on
+    <span class="m">$\sum_i r_i \log \pi_\theta(y_i \mid x)$</span>. It is the SFT loss with two changes: the
+    targets are the model's own samples instead of given labels, and each one is weighted by its reward. With a 0/1
+    reward, REINFORCE is SFT on the model's own correct answers.</p>
+  <p>An answer's log-probability is a sum over its tokens,
+    <span class="m">$\log \pi_\theta(y \mid x) = \sum_t \log \pi_\theta(y_t \mid x, y_{&lt;t})$</span>, so every token of
+    an answer receives the same weight, the answer's reward. The method does not know which token was the mistake;
+    over many samples, tokens that tend to appear in rewarded answers are pushed up more often than they are pushed
+    down. This is the <em>credit assignment</em> problem, and it is why RL needs many samples.</p>
+
+  <h2 id="baseline">Baselines and advantages</h2>
+  <p>The estimate is unbiased but noisy. Suppose every reward were 1: the gradient would push up the probability of
+    every sampled answer, and only the randomness of sampling would decide which answers gained. Subtracting a
+    baseline <span class="m">$b(x)$</span> fixes this without changing the expected gradient, because the score
+    function has mean zero:</p>
+  <div class="eq">$$\mathbb{E}_{y \sim \pi_\theta}\big[\nabla_\theta \log \pi_\theta(y \mid x)\big] = \sum_y \nabla_\theta \pi_\theta(y \mid x) = \nabla_\theta \sum_y \pi_\theta(y \mid x) = \nabla_\theta 1 = 0.$$</div>
+  <p>So <span class="m">$\mathbb{E}[(r - b)\, \nabla \log \pi] = \mathbb{E}[r\, \nabla \log \pi]$</span> for any
+    <span class="m">$b$</span> that does not depend on the sampled answer. The weight
+    <span class="m">$A = r - b$</span> is called the <em>advantage</em>: how much better this answer was than expected.
+    Answers better than expected are pushed up, worse ones down, and an answer exactly as good as expected teaches
+    nothing. The best simple choice of <span class="m">$b$</span> is close to the expected reward
+    <span class="m">$\mathbb{E}_y[r]$</span>, which is unknown. How to estimate it is the main difference between PPO
+    and GRPO.</p>
+
+  <h2 id="ppo">PPO</h2>
+  <p>PPO (Schulman et al. 2017), the algorithm of classic RLHF, adds two things. A <b>value network</b>
+    <span class="m">$V_\phi$</span>, usually a copy of the language model with a scalar head, learns to predict the
+    expected reward from each prefix, and provides the baseline at every token (with generalised advantage estimation,
+    Schulman et al. 2016). And a <b>clipped objective</b> lets it take several gradient steps on one batch of samples.
+    After the first step the policy is no longer the one that generated the samples,
+    <span class="m">$\pi_{\text{old}}$</span>, so each token's term is reweighted by the importance ratio
+    <span class="m">$\rho = \pi_\theta(y_t \mid \cdot) / \pi_{\text{old}}(y_t \mid \cdot)$</span>, and clipped:</p>
+  <div class="eq">$$\mathcal{L}^{\text{clip}} = \mathbb{E}_t\Big[\min\big(\rho_t A_t,\; \mathrm{clip}(\rho_t, 1 - \epsilon, 1 + \epsilon)\, A_t\big)\Big].$$</div>
+  <figure class="wide" id="fig-clip">
+    <div class="panel">
+      <svg id="clipChart" class="chart" role="img" aria-label="PPO clipped objective as a function of the probability ratio"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> The clipped objective for one token, as a function of how much more likely the
+      current policy makes it than the sampling policy, with <span class="m">$\epsilon = 0.2$</span>. For a good
+      token (<span class="m">$A &gt; 0$</span>, first panel) the objective stops rewarding increases beyond
+      <span class="m">$1 + \epsilon$</span>; for a bad one (second panel) it stops rewarding decreases below
+      <span class="m">$1 - \epsilon$</span>. Where the line is flat the gradient is zero, so no single batch can move a
+      token's probability far. The minimum keeps the unclipped value when it is worse, so moving the wrong way is
+      always penalised.</figcaption>
+  </figure>
+  <p>In RLHF the reward also includes a penalty <span class="m">$-\beta \log(\pi_\theta / \pi_{\text{ref}})$</span> per token,
+    to keep the policy close to the SFT model. PPO therefore holds four models in memory: the policy, the value
+    network, the frozen reference and the reward model. For language models the value network is the awkward part:
+    it is as large as the policy, it has to predict the final reward from a partial answer, and with a single reward
+    at the end of the episode its estimates are poor exactly where they are needed. That is the part GRPO removes.</p>
+
   <h2 id="objective">One objective</h2>
   <p>Both DPO and GRPO start from the same objective: maximise a reward <span class="m">$r(x, y)$</span> while staying
     close to a reference model <span class="m">$\pi_{\text{ref}}$</span>, the SFT model:</p>
@@ -123,8 +215,10 @@
     is over the model's own samples. Reverse KL is mode-seeking: the model is free to drop answers the reference
     allows, as long as it does not invent answers the reference considers impossible. Where SFT hedges, RL is
     allowed to commit.</p>
-  <p>The objective has a closed-form optimum. For each prompt, the maximiser is the reference reweighted by the
-    exponentiated reward:</p>
+  <p>The objective has a closed-form optimum. For one prompt, write the two terms as one sum over answers:</p>
+  <div class="eq">$$\sum_y \pi(y)\Big[r(y) - \beta \log \frac{\pi(y)}{\pi_{\text{ref}}(y)}\Big] = -\beta \sum_y \pi(y) \log \frac{\pi(y)}{\pi_{\text{ref}}(y)\, e^{r(y)/\beta}} = -\beta\, \mathrm{KL}\big(\pi \,\|\, \pi^*\big) + \beta \log Z.$$</div>
+  <p>A KL divergence is never negative and is zero only when the two distributions are equal, so the maximiser is
+    the reference reweighted by the exponentiated reward:</p>
   <div class="eq">$$\pi^*(y \mid x) = \frac{1}{Z(x)}\, \pi_{\text{ref}}(y \mid x)\, \exp\!\big(r(x, y) / \beta\big),$$</div>
   <p>where <span class="m">$Z(x)$</span> normalises. The optimum cannot be sampled directly, because
     <span class="m">$Z(x)$</span> sums over every possible response. DPO and GRPO are two ways around this.</p>
@@ -138,6 +232,15 @@
     <span class="m">$\log Z(x)$</span> cancels, and fitting the preferences by maximum likelihood becomes a loss on the
     policy alone:</p>
   <div class="eq">$$\mathcal{L}_{\text{DPO}} = -\,\mathbb{E}\, \log \sigma\!\Big(\beta \log \frac{\pi_\theta(y_w \mid x)}{\pi_{\text{ref}}(y_w \mid x)} - \beta \log \frac{\pi_\theta(y_l \mid x)}{\pi_{\text{ref}}(y_l \mid x)}\Big).$$</div>
+  <p>Its gradient shows what it does. With <span class="m">$\hat r(y) = \beta \log(\pi_\theta(y) / \pi_{\text{ref}}(y))$</span>
+    the implicit reward,</p>
+  <div class="eq">$$\nabla_\theta \mathcal{L}_{\text{DPO}} = -\beta\, \mathbb{E}\Big[\sigma\big(\hat r(y_l) - \hat r(y_w)\big)\, \big(\nabla_\theta \log \pi_\theta(y_w \mid x) - \nabla_\theta \log \pi_\theta(y_l \mid x)\big)\Big].$$</div>
+  <p>Read: raise the log-probability of the preferred answer and lower that of the rejected one, weighted by how
+    wrong the current implicit reward ranks them. Compared with the policy gradient, the preferred answer plays the
+    role of a sample with positive advantage and the rejected one of a sample with negative advantage, but the
+    samples are fixed in advance and only the <em>difference</em> of the two log-probabilities is constrained. Tokens
+    that the two answers share, given the same prefix, cancel exactly; all of the gradient comes from where they
+    differ and what follows. That detail matters below.</p>
   <p>No reward model, no sampling during training: DPO is a classification loss on fixed pairs, which is why it
     replaced RLHF's reward model plus PPO in many open models. The quantity inside the sigmoid is the
     <em>implicit reward margin</em>; at the start it is zero and the loss is <span class="m">$\log 2$</span>. Our pairs
@@ -146,18 +249,26 @@
     starts, so DPO learns from the SFT model's mistakes, not from its own as they change.</p>
 
   <h2 id="grpo">Group relative policy optimisation</h2>
-  <p>GRPO optimises the objective directly with a policy gradient. The gradient of the expected reward is</p>
-  <div class="eq">$$\nabla_\theta\, \mathbb{E}_{y \sim \pi_\theta}[r] = \mathbb{E}_{y \sim \pi_\theta}\big[(r(x, y) - b(x))\, \nabla_\theta \log \pi_\theta(y \mid x)\big],$$</div>
-  <p>an average over the model's own samples of "make this answer more likely, in proportion to how much better than
-    expected it was". Any baseline <span class="m">$b(x)$</span> that does not depend on the sampled answer leaves the
-    gradient unbiased and, if it is close to the expected reward, removes most of its variance. PPO learns the
-    baseline with a value network as large as the policy. GRPO's idea is to sample a <em>group</em> of
-    <span class="m">$G$</span> answers per prompt and use the group itself:</p>
+  <p>GRPO (Shao et al. 2024) optimises the same objective with the policy gradient, but replaces PPO's value network
+    by a Monte Carlo estimate of the baseline: it samples a <em>group</em> of <span class="m">$G$</span> answers to the
+    same prompt and compares each answer with the others:</p>
   <div class="eq">$$A_i = \frac{r_i - \mathrm{mean}(r_1, \dots, r_G)}{\mathrm{std}(r_1, \dots, r_G)}.$$</div>
   <p>Every token of answer <span class="m">$i$</span> gets advantage <span class="m">$A_i$</span>. With a 0/1 reward the
     effect is simple: in a group where some answers are right and some wrong, the right ones are pushed up and the
     wrong ones down; a group that is all right or all wrong has zero advantage and teaches nothing, so learning comes
-    from the problems the model sometimes solves. The loss adds PPO's clipped ratio
+    from the problems the model sometimes solves. Figure 3 shows a real group.</p>
+  <figure class="wide" id="fig-group">
+    <div class="panel">
+      <svg id="groupDiagram" class="chart tall" role="img" aria-label="A real GRPO group: eight answers, rewards and advantages"></svg>
+    </div>
+    <figcaption><b>Figure 3.</b> One GRPO group from our experiment: eight answers sampled at temperature 1 by the
+      short SFT model for a held-out problem, the reward of each, and the advantage it would receive. Three of eight
+      are right, so the mean reward is 0.375: each right answer is pushed up with weight +1.21, each wrong one down
+      with −0.72. The weights sum to zero, so the group only moves probability from its wrong answers to its right
+      ones. For the starting model, <span data-k="mixedGroups">93%</span> of held-out problems give such a mixed group
+      of eight; the rest are all right or all wrong and contribute nothing.</figcaption>
+  </figure>
+  <p>The loss adds PPO's clipped ratio
     <span class="m">$\rho = \pi_\theta / \pi_{\text{old}}$</span>, which caps how far one batch can move the policy,
     and a per-token estimate of the KL to the reference,
     <span class="m">$\frac{\pi_{\text{ref}}}{\pi_\theta} - \log \frac{\pi_{\text{ref}}}{\pi_\theta} - 1$</span>, which
@@ -183,7 +294,7 @@
 
   <h2 id="results">Results</h2>
   <div class="tablewrap"><table class="res" id="postTable"></table></div>
-  <p><b>Table 1.</b> Exact-match accuracy on 2,000 held-out problems, greedy and sampled at temperature 1 (500
+  <p><b>Table 2.</b> Exact-match accuracy on 2,000 held-out problems, greedy and sampled at temperature 1 (500
     problems). "Labels" counts the correct answers each method was given; DPO and GRPO are given none, only a check of
     their own samples. Time is wall-clock on the RTX 4080 SUPER.</p>
 
@@ -191,7 +302,7 @@
     <div class="panel">
       <svg id="accChart" class="chart tall" role="img" aria-label="Held-out accuracy during post-training"></svg>
     </div>
-    <figcaption><b>Figure 1.</b> Held-out greedy accuracy (solid) and sampled accuracy at temperature 1 (dashed) during
+    <figcaption><b>Figure 4.</b> Held-out greedy accuracy (solid) and sampled accuracy at temperature 1 (dashed) during
       training, for the runs that start from the short SFT model. Step 0 is the short SFT model.</figcaption>
   </figure>
   <p>The three methods split cleanly. <b>More SFT</b> wins when labels are plentiful: 64,000 more correct answers
@@ -206,13 +317,13 @@
     <div class="panel">
       <svg id="shiftChart" class="chart" role="img" aria-label="Log-probability shift of chosen and rejected answers under DPO"></svg>
     </div>
-    <figcaption><b>Figure 2.</b> How far training moved the log-probability of the preferred (solid) and rejected
+    <figcaption><b>Figure 5.</b> How far training moved the log-probability of the preferred (solid) and rejected
       (dashed) answers of each training pair, relative to the starting model, averaged over the batch. DPO only
       needs the gap between them to grow.</figcaption>
   </figure>
   <p>The DPO loss depends on the difference of the two log-ratios, never on either one alone, so it is satisfied
     just as well by pushing both answers down, as long as the rejected one falls faster. That is what happens
-    (Figure 2): at 3e-5 the preferred answers lose 2.8 nats and the rejected ones 4.1. The probability they lose has
+    (Figure 5): at 3e-5 the preferred answers lose 2.8 nats and the rejected ones 4.1. The probability they lose has
     to go somewhere, and on held-out problems it goes to wrong answers. Our pairs make this worse than usual: a
     correct and an incorrect sum usually differ in a single digit, so the two answers share most of their tokens,
     and the gradient that pushes the rejected one down also pushes the preferred one down. This failure is known
@@ -222,29 +333,60 @@
     probability (+0.34 nats at 3e-5), the rejected ones still fall, and accuracy rises a little instead of falling:
     76.4% to 78.8%. That is a far smaller gain than GRPO's. DPO learns from a fixed set of pairs drawn from the
     starting model, while GRPO samples fresh answers from the current model at every step.</p>
+  <p>Figure 6 follows one held-out pair through training, token by token.</p>
+  <figure class="wide" id="fig-pair">
+    <div class="panel">
+      <svg id="pairChart" class="chart tall" role="img" aria-label="Per-token log-probabilities of a preferred and a rejected answer before and after DPO"></svg>
+    </div>
+    <figcaption><b>Figure 6.</b> A preferred and a rejected answer to a held-out problem, sampled from the short SFT
+      model, and the log-probability each model gives every token (taller bars are less likely; the total is
+      on the right). The answers differ only in the middle digit. Plain DPO widens the gap between the two answers a
+      little, but makes <em>both</em> about 2.6 nats less likely: even the first digit, which the two answers share
+      and which therefore cancels in the DPO loss, loses probability, and so does the end-of-text token. With the
+      NLL term, the preferred answer becomes more likely and the rejected one less.</figcaption>
+  </figure>
+  <p>Where does the lost probability go? Table 3 classifies the mistakes. At 1e-5, plain DPO mostly replaces right
+    digits by wrong ones. At 3e-5 it also breaks the format the SFT model had learned: one answer in five has the
+    wrong number of digits, such as "8 4 7 9" for 730 + 117, because the end-of-text token, present in every
+    preferred and rejected answer alike, keeps losing probability. Neither failure is visible in the DPO loss, which
+    only compares pairs the model will never be asked to produce.</p>
+  <div class="tablewrap"><table class="res" id="errTable"></table></div>
+  <p><b>Table 3.</b> Greedy answers on 500 held-out problems (a different sample from Table 2, so accuracies differ
+    by a point or two), by kind of mistake. Wrong length: a well-formed number with too many or too few digits.
+    Malformed: not a number followed by end-of-text.</p>
 
   <h2 id="sharpen">What RL changed</h2>
   <figure class="wide" id="fig-grpo">
     <div class="panel">
       <svg id="grpoChart" class="chart" role="img" aria-label="GRPO training reward and KL"></svg>
     </div>
-    <figcaption><b>Figure 3.</b> GRPO training: mean reward of the sampled answers (fraction correct, left axis) and
+    <figcaption><b>Figure 7.</b> GRPO training: mean reward of the sampled answers (fraction correct, left axis) and
       the KL divergence to the starting model per token (right axis), for each learning rate.</figcaption>
   </figure>
   <p>GRPO's reward climbs from 41% to about 65% at the larger learning rate, while the KL to the starting model
-    stays below 0.1 nats per token (Figure 3). The biggest change is in sampled accuracy, which almost doubles
+    stays below 0.1 nats per token (Figure 7). The biggest change is in sampled accuracy, which almost doubles
     (37.6% to 68.2%) while greedy accuracy rises by 12 points: much of what RL does here is make the model's
     distribution sharper, concentrating probability on the answer it already ranked first, rather than teaching it
-    new sums. That matches what has been reported for RL on larger models (Yue et al. 2025). It shows up in the
-    table below as the same answers, more often right.</p>
+    new sums. That matches what has been reported for RL on larger models (Yue et al. 2025). Figure 8 shows it on
+    the problem of Figure 3.</p>
+  <figure class="wide" id="fig-dist">
+    <div class="panel">
+      <svg id="distChart" class="chart" role="img" aria-label="Distribution of sampled answers before and after GRPO"></svg>
+    </div>
+    <figcaption><b>Figure 8.</b> 400 answers sampled at temperature 1 for 857 + 037, before and after GRPO. The
+      correct answer, 894, was already the most frequent; GRPO roughly doubles its share and takes probability from
+      the near misses. The set of answers it considers barely changes.</figcaption>
+  </figure>
+  <p>Greedy decoding shows the same thing from the other side: in the table below, most answers that change are
+    ones the SFT model got wrong by one digit.</p>
   <div class="tablewrap"><table class="res" id="examples"></table></div>
-  <p><b>Table 2.</b> Greedy answers to the first held-out problems, after each method.</p>
+  <p><b>Table 4.</b> Greedy answers to the first held-out problems, after each method.</p>
 
   <h2 id="limits">Limits</h2>
   <p>One task, one seed per run, and small budgets. Addition is a stand-in: it has a single correct answer and a
     perfect checker, which favours reward-based methods; preferences in real applications are noisy and only partly
     captured by any reward. Our DPO uses one round of offline pairs; iterating it (sampling new pairs from the
-    improved model) usually helps, and would close part of the gap to GRPO, which is on-policy by design. Hyperparameters were set from a few short probes, not tuned per method.</p>
+    improved model) is the common remedy for its off-policy pairs, and we did not try it. Hyperparameters were set from a few short probes, not tuned per method.</p>
 
   <h2 id="reproduce">Reproduce</h2>
   <div class="cmd"><pre id="cmd"><code>bash scripts/posttrain.sh --wandb        # all runs, ~5 min
@@ -267,6 +409,9 @@ uv run pytest tests/test_posttrain.py</code></pre><button type="button" id="copy
     <li>R. Y. Pang et al. <a href="https://arxiv.org/abs/2404.19733">Iterative reasoning preference optimization</a>, 2024.</li>
     <li>Y. Yue et al. <a href="https://arxiv.org/abs/2504.13837">Does reinforcement learning really incentivize reasoning capacity in LLMs beyond the base model?</a>, 2025.</li>
     <li>R. Williams. Simple statistical gradient-following algorithms for connectionist reinforcement learning, <i>Machine Learning</i>, 1992.</li>
+    <li>J. Schulman et al. <a href="https://arxiv.org/abs/1506.02438">High-dimensional continuous control using generalized advantage estimation</a>, 2016.</li>
+    <li>P. Christiano et al. <a href="https://arxiv.org/abs/1706.03741">Deep reinforcement learning from human preferences</a>, 2017.</li>
+    <li>R. S. Sutton and A. G. Barto. <a href="http://incompleteideas.net/book/the-book-2nd.html">Reinforcement learning: an introduction</a>, 2nd edition, 2018.</li>
   </ol>
 
 </article>
@@ -279,6 +424,7 @@ uv run pytest tests/test_posttrain.py</code></pre><button type="button" id="copy
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
+<script defer src="posttrain-figs.js"></script>
 <script defer src="posttrain.js"></script>
 </body>
 </html>
