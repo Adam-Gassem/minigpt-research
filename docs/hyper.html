@@ -267,12 +267,25 @@
 
   <figure class="wide" id="fig-sinkhorn">
     <div class="panel">
+      <div class="ctl tight">
+        <button type="button" id="skRows">Normalise rows</button>
+        <button type="button" id="skCols">Normalise columns</button>
+        <button type="button" id="skMany">10 rounds</button>
+        <button type="button" id="skNew">New matrix</button>
+        <label class="range">logit scale
+          <input type="range" id="skScale" min="0.2" max="5" step="0.1" value="1.6" aria-label="Scale of the logits">
+          <output id="skScaleOut"></output></label>
+      </div>
       <svg id="sinkChart" class="chart tall" role="img" aria-label="Sinkhorn iterations on a 4 by 4 matrix"></svg>
     </div>
-    <figcaption><b>Figure 5.</b> Sinkhorn–Knopp on a 4 × 4 matrix of random logits (toy numbers). After
-      exponentiating, rows and columns have arbitrary sums (shown at the right of each row and below each column).
-      Normalising rows fixes the rows but breaks the columns; normalising columns fixes them and nearly fixes the
-      rows. After 20 alternations both are 1 to three decimals. Darker cells are larger.</figcaption>
+    <figcaption><b>Figure 5.</b> Sinkhorn–Knopp on a 4 × 4 matrix of random logits (toy numbers); row sums at
+      the right, column sums below, green when they equal 1. Alternate the two normalisations: each one fixes its own
+      sums and disturbs the other's a little less every time. At moderate sharpness the error falls by a roughly
+      constant factor per round, a straight line on the log scale; sharp inputs converge much more slowly, so with a
+      fixed 20 rounds, as in mHC and our code, the result is then only approximately doubly stochastic. The logit scale is the sharpness of the input: near 0 the result is
+      close to uniform, every stream averaging all four; at 5 it is close to a permutation, each stream mostly
+      copying one other. Doubly stochastic matrices span exactly this range, mixtures of permutations
+      (Birkhoff's theorem).</figcaption>
   </figure>
 
   <h2 id="impl">Implementation</h2>
