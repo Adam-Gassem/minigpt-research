@@ -22,7 +22,9 @@
   function drawDiagram() {
     const svg = $("moeDiagram"), [w, h] = size(svg);
     if (!w) return;
-    const E = 8, chosen = [2, 5], probs = [0.05, 0.08, 0.31, 0.06, 0.07, 0.29, 0.06, 0.08];
+    const E = 8, probs = DIAG.tokens[DIAG.t];
+    const chosen = probs.map((p, i) => [p, i]).sort((a, b) => b[0] - a[0]).slice(0, DIAG.k).map((x) => x[1]).sort((a, b) => a - b);
+    const tot = chosen.reduce((a, i) => a + probs[i], 0);
     const cx = w / 2, inY = h - 26, outY = 22, rY = h - 78, eY = h / 2 - 6;
     const ew = Math.min(64, (w - 40) / E - 8), gap = (w - 40 - ew * E) / (E - 1);
     const ex = (i) => 20 + i * (ew + gap) + ew / 2;
@@ -36,14 +38,41 @@
       s += `<rect x="${x - ew / 2}" y="${eY - 20}" width="${ew}" height="40" rx="7" fill="${on ? ACC : "var(--panel)"}" fill-opacity="${on ? 0.16 : 1}" stroke="${on ? ACC : "currentColor"}" stroke-opacity="${on ? 0.8 : 0.25}"/>`;
       s += txt(x, eY + 4, `E${i + 1}`, "middle", on ? 0.95 : 0.45, 12);
       s += txt(x, eY + 36, probs[i].toFixed(2), "middle", on ? 0.9 : 0.4, 10);
+      if (on) s += txt(x, eY - 26, `${w < 520 ? "" : "w = "}${(probs[i] / tot).toFixed(2)}`, "middle", 0.85, 10, `fill="${ACC}"`);
       if (on) s += `<line x1="${x}" y1="${eY - 20}" x2="${cx}" y2="${outY + 30}" stroke="${ACC}" stroke-opacity="0.8" stroke-width="1.8"/>`;
     }
     s += `<circle cx="${cx}" cy="${outY + 18}" r="12" fill="var(--bg)" stroke="${ACC}"/>` + txt(cx, outY + 23, "Σ", "middle", 0.9, 13);
-    s += txt(cx + 20, outY + 10, "y = 0.52·E3(x) + 0.48·E6(x)", "start", 0.8, 11);
-    s += txt(8, 14, "numbers under the experts: router probabilities", "start", 0.45, 10);
+    const formula = "y = " + chosen.map((i) => `${(probs[i] / tot).toFixed(2)}·E${i + 1}(x)`).join(" + ");
+    if (w < 520) {
+      s += txt(8, 14, formula, "start", 0.85, 11);
+    } else {
+      s += txt(cx + 20, outY + 10, formula, "start", 0.8, 11);
+      s += txt(w - 8, 14, `${DIAG.k} of 8 experts run: ${DIAG.k / 2}× the FLOPs of one dense MLP of width 1,408`, "end", 0.5, 10);
+      s += txt(8, 14, "numbers under the experts: router probabilities", "start", 0.45, 10);
+    }
     svg.innerHTML = s;
   }
+  const DIAG = {
+    k: 2, t: 0,
+    tokens: [
+      [0.05, 0.08, 0.31, 0.06, 0.07, 0.29, 0.06, 0.08],
+      [0.62, 0.05, 0.04, 0.09, 0.05, 0.06, 0.05, 0.04],
+      [0.10, 0.14, 0.12, 0.15, 0.11, 0.13, 0.12, 0.13],
+    ],
+  };
   observe($("moeDiagram"), drawDiagram);
+  const kBtns = [...document.querySelectorAll("#diagK button[data-k]")];
+  kBtns.forEach((b) => b.addEventListener("click", () => {
+    DIAG.k = +b.dataset.k;
+    kBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    drawDiagram();
+  }));
+  const tBtns = [...document.querySelectorAll("#diagK button[data-t]")];
+  tBtns.forEach((b) => b.addEventListener("click", () => {
+    DIAG.t = +b.dataset.t;
+    tBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    drawDiagram();
+  }));
 
   function start(D) {
     const byName = Object.fromEntries(D.runs.map((r) => [r.name, r]));

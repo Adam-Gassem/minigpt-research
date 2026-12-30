@@ -117,6 +117,100 @@
     ).join(" ");
   }
 
+  // ---------- routing collapse, simulated (toy model) ----------
+  // 24 token types with Zipf frequencies, 8 experts. An expert's quality on a type grows with the
+  // tokens of that type it receives, plus a general skill that grows with all its tokens. The router
+  // follows quality (the language-modelling gradient) and, with weight lambda, the balance gradient.
+  const SIM = { E: 8, K: 24, steps: 400, lam: 0, timer: null };
+  function simReset() {
+    let r = Math.floor(Math.random() * 1e9) + 1;
+    const rnd = () => ((r = (r * 1103515245 + 12345) % 2147483648) / 2147483648);
+    const { E, K } = SIM;
+    const f = Array.from({ length: K }, (_, k) => 1 / (k + 2)), tot = f.reduce((a, b) => a + b, 0);
+    SIM.freq = f.map((v) => v / tot);
+    SIM.z = Array.from({ length: K }, () => Array.from({ length: E }, () => (rnd() - 0.5) * 0.2));
+    SIM.s = Array.from({ length: E }, () => Array(K).fill(0));
+    SIM.g = Array(E).fill(0);
+    SIM.t = 0;
+    SIM.hist = [];
+    simStats();
+  }
+  const sm = (v) => { const m = Math.max(...v), e = v.map((x) => Math.exp(x - m)), t = e.reduce((a, b) => a + b, 0); return e.map((x) => x / t); };
+  function simStats() {
+    SIM.p = SIM.z.map(sm);
+    SIM.load = Array(SIM.E).fill(0);
+    SIM.p.forEach((row, k) => row.forEach((v, e) => { SIM.load[e] += SIM.freq[k] * v; }));
+  }
+  function simStep() {
+    const { E, K, p, load, s: sk, g, z, freq, lam } = SIM;
+    for (let e = 0; e < E; e++) {
+      g[e] += 0.02 * load[e] * E * (1 - g[e]) - 0.004 * g[e];
+      for (let k = 0; k < K; k++) sk[e][k] += 0.6 * freq[k] * p[k][e] * (1 - sk[e][k]) - 0.004 * sk[e][k];
+    }
+    for (let k = 0; k < K; k++) {
+      const q = Array.from({ length: E }, (_, e) => 0.5 * g[e] + 0.5 * sk[e][k]);
+      const mq = p[k].reduce((a, v, e) => a + v * q[e], 0), mf = p[k].reduce((a, v, e) => a + v * load[e], 0);
+      for (let e = 0; e < E; e++) z[k][e] += 3 * p[k][e] * (q[e] - mq) - 3 * lam * E * p[k][e] * (load[e] - mf);
+    }
+    SIM.t += 1;
+    simStats();
+    SIM.hist.push(Math.max(...SIM.load));
+  }
+  function drawSim() {
+    const svg = $("simChart"), w = svg.clientWidth;
+    if (!w || !SIM.p) return;
+    const narrow = w < 620, { E, K } = SIM, H = narrow ? 560 : 300;
+    svg.style.height = `${H}px`;
+    let s = "";
+    // loads
+    const lw = narrow ? w : w * 0.3, lh = narrow ? 150 : 220, ly = 24;
+    s += T(0, 14, "share of tokens per expert", { anchor: "start", size: 11, op: 0.65, weight: 600 });
+    const bw = (lw - 10) / E, Y = (v) => ly + lh * (1 - v);
+    s += `<line x1="0" x2="${lw}" y1="${Y(1 / E)}" y2="${Y(1 / E)}" stroke="currentColor" stroke-opacity="0.45" stroke-dasharray="3 3"/>`;
+    s += T(lw, Y(1 / E) - 4, "12.5%", { anchor: "end", size: 9.5, op: 0.55 });
+    SIM.load.forEach((v, e) => {
+      s += `<rect x="${e * bw + 2}" y="${Y(v)}" width="${bw - 4}" height="${Y(0) - Y(v)}" rx="2" fill="${EXPERT_COLOURS[e]}" fill-opacity="0.8"/>`;
+      s += T(e * bw + bw / 2, Y(0) + 13, `E${e + 1}`, { size: 9.5, op: 0.6 });
+      if (v > 0.2) s += T(e * bw + bw / 2, Y(v) - 4, pct(v), { size: 9.5, op: 0.8 });
+    });
+    s += `<line x1="0" x2="${lw}" y1="${Y(0)}" y2="${Y(0)}" stroke="currentColor" stroke-opacity="0.3"/>`;
+    // routing heatmap
+    const hx = narrow ? 0 : lw + 34, hy = narrow ? ly + lh + 40 : 24, hw = narrow ? w : w * 0.36, hh = narrow ? 200 : 250;
+    s += T(hx, hy - 10, "router: token types (rows, most frequent first) × experts", { anchor: "start", size: 11, op: 0.65, weight: 600 });
+    const cw = hw / E, ch = hh / K;
+    SIM.p.forEach((row, k) => row.forEach((v, e) => {
+      s += `<rect x="${hx + e * cw}" y="${hy + k * ch}" width="${cw - 1}" height="${ch - 0.6}" fill="${EXPERT_COLOURS[e]}" fill-opacity="${(0.03 + 0.95 * v).toFixed(3)}"/>`;
+    }));
+    // max-load history
+    const gx = narrow ? 30 : hx + hw + 46, gy = narrow ? hy + hh + 40 : 24, gw = (narrow ? w : w) - gx - 6, gh = narrow ? 110 : 220;
+    s += T(gx - (narrow ? 30 : 0), gy - 10, "busiest expert's share, over steps", { anchor: "start", size: 11, op: 0.65, weight: 600 });
+    const GX = (i) => gx + (i / SIM.steps) * gw, GY = (v) => gy + gh * (1 - v);
+    for (const v of [0.125, 0.5, 1]) s += `<line x1="${gx}" x2="${gx + gw}" y1="${GY(v)}" y2="${GY(v)}" stroke="currentColor" stroke-opacity="${v === 0.125 ? 0.35 : 0.08}" ${v === 0.125 ? 'stroke-dasharray="3 3"' : ""}/>` + T(gx - 4, GY(v) + 3.5, pct(v), { anchor: "end", size: 9.5, op: 0.55 });
+    if (SIM.hist.length) s += `<polyline fill="none" stroke="var(--neg)" stroke-width="2" points="${SIM.hist.map((v, i) => `${GX(i + 1)},${GY(v)}`).join(" ")}"/>`;
+    s += T(gx + gw, gy + gh + 14, `step ${SIM.t} of ${SIM.steps}`, { anchor: "end", size: 9.5, op: 0.55 });
+    svg.innerHTML = s;
+  }
+  function simPlay() {
+    const btn = $("simPlay");
+    if (SIM.timer) { clearInterval(SIM.timer); SIM.timer = null; btn.textContent = "Train"; return; }
+    if (SIM.t >= SIM.steps) simReset();
+    btn.textContent = "Pause";
+    SIM.timer = setInterval(() => {
+      for (let i = 0; i < 4 && SIM.t < SIM.steps; i++) simStep();
+      drawSim();
+      if (SIM.t >= SIM.steps) { clearInterval(SIM.timer); SIM.timer = null; btn.textContent = "Train again"; }
+    }, 30);
+  }
+  if ($("simChart")) {
+    simReset();
+    new ResizeObserver(drawSim).observe($("simChart"));
+    $("simPlay").addEventListener("click", simPlay);
+    $("simReset").addEventListener("click", () => { if (SIM.timer) simPlay(); simReset(); $("simPlay").textContent = "Train"; drawSim(); });
+    const upd = () => { SIM.lam = +$("simLam").value; $("simLamOut").textContent = SIM.lam.toFixed(2); };
+    $("simLam").addEventListener("input", upd);
+    upd();
+  }
+
   function start(D) {
     const run = D.runs.find((r) => r.name === "fineweb-moe-s0");
     const R = run && run.routing;

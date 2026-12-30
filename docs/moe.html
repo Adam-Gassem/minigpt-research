@@ -95,11 +95,23 @@
 
   <figure class="wide" id="fig-diagram">
     <div class="panel">
+      <div class="ctl chips tight" id="diagK">
+        <span class="lbl">k</span>
+        <button type="button" data-k="1" aria-pressed="false">1</button>
+        <button type="button" data-k="2" aria-pressed="true">2</button>
+        <button type="button" data-k="4" aria-pressed="false">4</button>
+        <span class="lbl">token</span>
+        <button type="button" data-t="0" aria-pressed="true">two good experts</button>
+        <button type="button" data-t="1" aria-pressed="false">one clear expert</button>
+        <button type="button" data-t="2" aria-pressed="false">router unsure</button>
+      </div>
       <svg id="moeDiagram" class="chart tall" role="img" aria-label="Diagram of a mixture-of-experts layer"></svg>
     </div>
     <figcaption><b>Figure 1.</b> A mixture-of-experts layer with 8 experts and top-2 routing. The router scores the
       token, the two best experts process it, and their outputs are summed with the router's weights. The other six
-      experts do no work for this token.</figcaption>
+      experts do no work for this token. Change <span class="m">$k$</span> and the router's scores (toy numbers) to see
+      the renormalised weights <span class="m">$w$</span>: when the router is unsure, its top two experts get nearly
+      equal weight however small their raw probabilities are.</figcaption>
   </figure>
 
   <p><b>Fine-grained experts.</b> We use <span class="m">$E = 8$</span> and <span class="m">$k = 2$</span>, with each
@@ -138,6 +150,29 @@
     <span class="m">$f_e$</span> equals <span class="m">$1/E$</span> the bracket is zero for every token and the loss
     stops acting. It never says which tokens should go where; that is left to the language-modelling loss, which is
     why balance and specialisation can coexist.</p>
+  <p>Figure 2 simulates both effects on a toy model. An expert gets better at a kind of token the more of it it
+    receives, and slightly better at everything with every token it receives; the router follows whichever experts are
+    currently better, which is what the language-modelling gradient does. With no balance loss, the expert that is
+    ahead by chance takes over. With it, the loads stay close to even, and each kind of token still settles on one
+    expert: balance and specialisation together, as in our trained model.</p>
+  <figure class="wide" id="fig-sim">
+    <div class="panel">
+      <div class="ctl tight">
+        <button type="button" id="simPlay">Train</button>
+        <button type="button" id="simReset">New start</button>
+        <label class="range">balance weight
+          <input type="range" id="simLam" min="0" max="0.5" step="0.01" value="0" aria-label="Balance loss weight in the simulation">
+          <output id="simLamOut"></output></label>
+      </div>
+      <svg id="simChart" class="chart tall" role="img" aria-label="Simulation of routing collapse with and without a balance loss"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> A simulation, not our model: 24 token types with Zipf-like frequencies and 8
+      experts, router updates from the gradient above (with soft loads <span class="m">$f_e$</span>) and from a
+      quality signal that grows with the tokens each expert receives. At weight 0 one or two experts end up with
+      everything; around 0.05 a few experts share the work; from about 0.1 the loads stay near 12.5% and every row
+      of the router map is still dominated by one colour. The weights are not comparable to our 0.01, which
+      multiplies a different loss scale.</figcaption>
+  </figure>
   <p>The loss trades balance against quality: pushing tokens away from the expert the router prefers costs some
     loss on those tokens. DeepSeek-V3 avoids the trade by balancing with a per-expert bias that only affects
     selection, not the output weights. We keep the classic auxiliary loss, which is simpler and well understood at
@@ -198,7 +233,7 @@
     <div class="panel">
       <svg id="moeCurves" class="chart tall" role="img" aria-label="Validation bits per byte relative to the baseline during training"></svg>
     </div>
-    <figcaption><b>Figure 2.</b> Validation bits per byte minus the baseline's, every 250 steps, on 1M validation
+    <figcaption><b>Figure 3.</b> Validation bits per byte minus the baseline's, every 250 steps, on 1M validation
       tokens. Below zero is better than the dense baseline.</figcaption>
   </figure>
   <p>The MoE model is ahead of the baseline from the first evaluation (0.040 bits per byte at 33M tokens) and
@@ -218,7 +253,7 @@
     <div class="panel">
       <svg id="loadChart" class="chart" role="img" aria-label="Expert load per layer at the end of training"></svg>
     </div>
-    <figcaption><b>Figure 3.</b> Fraction of routing assignments received by each expert, per layer, at the end of
+    <figcaption><b>Figure 4.</b> Fraction of routing assignments received by each expert, per layer, at the end of
       training (4 validation windows, training capacity). A perfectly balanced layer gives every expert 1/8 = 12.5%;
       orange cells are above that share, blue cells below.</figcaption>
   </figure>
@@ -226,21 +261,21 @@
     <div class="panel">
       <svg id="balanceChart" class="chart" role="img" aria-label="Load imbalance and drop rate during training"></svg>
     </div>
-    <figcaption><b>Figure 4.</b> During training: the load of the busiest expert across all layers, relative to a
+    <figcaption><b>Figure 5.</b> During training: the load of the busiest expert across all layers, relative to a
       perfectly even split (left axis; 1 is perfect balance), and the fraction of assignments dropped for exceeding
       capacity (right axis).</figcaption>
   </figure>
   <p>At the start the router is nearly random, but a random router is not a balanced one: on the first
     evaluation the busiest expert receives 2.5 times its share and 16.5% of assignments overflow capacity and are
-    dropped (Figure 4). The balance loss corrects this within the first 250 steps. From then on the busiest expert
+    dropped (Figure 5). The balance loss corrects this within the first 250 steps. From then on the busiest expert
     across all 64 (layer, expert) pairs stays between 1.2 and 1.4 times its share, and drops stay below 0.25%. At the
-    end every expert in every layer receives between 10% and 15% of the assignments (Figure 3). No expert has
+    end every expert in every layer receives between 10% and 15% of the assignments (Figure 4). No expert has
     collapsed, and the balance loss is doing its job.</p>
   <p>Balance in aggregate does not mean the experts are interchangeable. The balance loss constrains only how many
     tokens each expert gets, not which ones. To see which, we ran the final model on 64 random validation windows
     (65,536 tokens) and recorded every token's first-choice expert in every layer.</p>
   <p><b>The token decides most of it.</b> For each token that occurs at least 20 times in the sample (56% of all
-    tokens), Figure 5 measures how often it goes to the expert it uses most. In the first layer the answer is 99%:
+    tokens), Figure 6 measures how often it goes to the expert it uses most. In the first layer the answer is 99%:
     the router is in effect a fixed lookup from token to expert, which is natural, since the first layer's input is
     little more than the token's embedding. Context matters more further up, but the share stays between 70% and
     82%, against about 25% when the same choices are shuffled across tokens.</p>
@@ -248,28 +283,28 @@
     <div class="panel">
       <svg id="purityChart" class="chart" role="img" aria-label="Share of a token's routings that go to its most common expert, per layer"></svg>
     </div>
-    <figcaption><b>Figure 5.</b> For tokens seen at least 20 times in 65,536 validation tokens, the share of their
+    <figcaption><b>Figure 6.</b> For tokens seen at least 20 times in 65,536 validation tokens, the share of their
       occurrences routed (first choice) to that token's most common expert, per layer. Grey: the same expert
       choices shuffled across tokens, which keeps each expert's load and removes any link to the token.</figcaption>
   </figure>
-  <p><b>What the experts are for.</b> Figure 6 groups tokens into seven kinds and shows how much more or less often
+  <p><b>What the experts are for.</b> Figure 7 groups tokens into seven kinds and shows how much more or less often
     each expert receives each kind than its overall load would predict. In the first layer the split follows the
     form of the token. E1 receives numbers at four times its usual rate, together with years, month names and
     company names. Punctuation goes to E4, E6 and E7. E7 receives every line break and every end-of-document token.
     E2 and E8 take word pieces that continue a previous token. By the last layer the split is grammatical: E5 takes
     modal verbs (may, would, could, should, might), E3 articles and possessives (the, his, their, its), E4 subject
     pronouns (he, it, who, she), E7 forms of <i>be</i> and words that open a clause (if, how, when), and E8
-    punctuation, line breaks and document ends. Figure 7 follows one sentence, which we wrote, through the
+    punctuation, line breaks and document ends. Figure 8 follows one sentence, which we wrote, through the
     layers.</p>
   <figure class="wide" id="fig-lift">
     <div class="ctl chips tight" id="liftLayers"></div>
     <div class="panel" style="overflow-x:auto">
       <svg id="liftChart" class="chart tall" role="img" aria-label="How often each expert receives each kind of token, relative to its load"></svg>
     </div>
-    <figcaption><b>Figure 6.</b> Each cell is the share of a kind of token routed (first choice) to an expert,
+    <figcaption><b>Figure 7.</b> Each cell is the share of a kind of token routed (first choice) to an expert,
       divided by that expert's share of all tokens: 1× means no preference, orange above, blue below. Below each
       expert, the tokens seen at least 30 times whose occurrences go to it most often (␣ is a leading space, ↵ a
-      line break, ⟨end⟩ the end-of-document token). Same 65,536 validation tokens as Figure 5.</figcaption>
+      line break, ⟨end⟩ the end-of-document token). Same 65,536 validation tokens as Figure 6.</figcaption>
   </figure>
   <figure class="wide" id="fig-route">
     <div class="ctl chips tight" id="routeLayers"></div>
@@ -277,7 +312,7 @@
       <div class="routetext" id="routeText"></div>
       <div class="routelegend" id="routeLegend"></div>
     </div>
-    <figcaption><b>Figure 7.</b> First-choice expert of each token of one sentence in the trained model, by layer.
+    <figcaption><b>Figure 8.</b> First-choice expert of each token of one sentence in the trained model, by layer.
       In layer 1 the same token always gets the same expert (both commas, both full stops); by layer 8 the router
       groups tokens by role.</figcaption>
   </figure>
@@ -304,7 +339,7 @@
     Mixtral, are rarely optimal. DeepSeekMoE adds a few shared experts that every token uses, so common knowledge is
     not copied into every routed expert. Recent open models use many small experts: OLMoE (Muennighoff et al. 2024)
     has 64 per layer with 8 active, and DeepSeek-V3 has 256 routed experts with 8 active plus one shared. Our 8
-    experts with 2 active are at the coarse end of this range; Figure 6 suggests why finer experts could help, since
+    experts with 2 active are at the coarse end of this range; Figure 7 suggests why finer experts could help, since
     even 8 experts end up divided among a handful of token classes.</p>
   <p><b>What the experts learn.</b> OLMoE's analysis finds that routing settles early in training, that experts
     specialise by domain and by vocabulary, and that pairs of experts are rarely active together. OpenMoE's finding
