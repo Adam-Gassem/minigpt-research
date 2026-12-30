@@ -91,6 +91,141 @@ def hnet_boundaries(run_dir: Path, n_windows: int = 24) -> dict | None:
             "example": {"text": text, "p": [round(v, 3) for v in p[0].tolist()]}}  # fmt: skip
 
 
+TOKEN_KINDS = [
+    "word",
+    "Capitalised word",
+    "word piece",
+    "number",
+    "punctuation",
+    "whitespace",
+    "end of text",
+]
+ROUTING_TEXT = (
+    "On March 3, 2013, the city council said it would spend $15 million on new roads."
+    "\nResidents, who had waited for years, were not sure the work could start soon."
+)
+
+
+def token_kind(text: str) -> str:
+    """Coarse class of a GPT-2 token, from its text."""
+    body = text[1:] if text.startswith(" ") else text
+    if text == "<|endoftext|>":
+        return "end of text"
+    if not text.strip():
+        return "whitespace"
+    if body.isdigit():
+        return "number"
+    if not any(ch.isalnum() for ch in body):
+        return "punctuation"
+    if not text.startswith(" "):
+        return "word piece"
+    return "Capitalised word" if body[:1].isupper() else "word"
+
+
+def _first_choices(model: GPT, idx: torch.Tensor, batch: int = 8) -> torch.Tensor:
+    """First-choice expert of every token in every MoE layer: (layers, tokens)."""
+    from minigpt.moe import MoE
+
+    caught: list[list[torch.Tensor]] = []
+    hooks = []
+    for layer in (m for m in model.modules() if isinstance(m, MoE)):
+        caught.append([])
+        hooks.append(
+            layer.router.register_forward_hook(
+                lambda _m, _i, out, c=caught[-1]: c.append(out.float().argmax(-1))
+            )
+        )
+    with torch.no_grad():
+        for j in range(0, len(idx), batch):
+            model(idx[j : j + batch])
+    for h in hooks:
+        h.remove()
+    return torch.stack([torch.cat(c) for c in caught])
+
+
+def moe_routing(run_dir: Path, n_windows: int = 64, min_count: int = 20) -> dict | None:
+    """What a trained MoE routes where, on random validation windows (CPU).
+
+    For tokens seen at least `min_count` times, the share of their routings that go to the
+    token's most common first-choice expert, against the same with expert choices shuffled
+    across tokens; per token kind, each expert's share relative to its overall load; the
+    tokens most specific to each expert; and the routing of one example sentence.
+    """
+    import tiktoken
+
+    ckpt_path = run_dir / "model.pt"
+    if not ckpt_path.exists():
+        return None
+    ckpt = torch.load(ckpt_path, map_location="cpu", weights_only=False)
+    known = TrainConfig.__dataclass_fields__
+    cfg = TrainConfig(**{k: v for k, v in ckpt["config"].items() if k in known})
+    model = GPT(cfg.model_config())
+    model.load_state_dict(ckpt["model"])
+    model.eval()
+    enc = tiktoken.get_encoding("gpt2")
+    val = Path(cfg.data_dir) / "fineweb10B" / fineweb.shard_name("val", 0)
+    idx = fineweb.val_windows(val, n_windows * cfg.block_size * 2, cfg.block_size)
+    idx = idx[:n_windows, :-1]
+    toks = idx.flatten()
+    choice = _first_choices(model, idx)  # (L, N)
+    n_layers, n_exp = choice.size(0), int(choice.max()) + 1
+
+    counts = torch.bincount(toks, minlength=enc.n_vocab)
+    frequent = counts[toks] >= min_count
+    gen = torch.Generator().manual_seed(0)
+
+    def purity(tok: torch.Tensor, exp: torch.Tensor) -> float:
+        joint = torch.zeros(enc.n_vocab, n_exp).index_put_(
+            (tok, exp), torch.ones(len(tok)), accumulate=True
+        )
+        return joint.max(dim=1).values.sum().item() / len(tok)
+
+    kinds = [token_kind(enc.decode([t])) for t in range(enc.n_vocab)]
+    kind_of = torch.tensor([TOKEN_KINDS.index(k) for k in kinds])[toks]
+    layers = []
+    for layer in range(n_layers):
+        e = choice[layer]
+        load = torch.bincount(e, minlength=n_exp).float() / len(e)
+        lift = []
+        for k in range(len(TOKEN_KINDS)):
+            sel = kind_of == k
+            dist = torch.bincount(e[sel], minlength=n_exp).float() / max(sel.sum().item(), 1)
+            lift.append([round(v, 2) for v in (dist / load).tolist()])
+        specific = []
+        for x in range(n_exp):
+            hits = torch.bincount(toks[e == x], minlength=enc.n_vocab).float()
+            share = torch.where(counts >= 30, hits / counts.clamp(min=1), torch.zeros(()))
+            score = (share * 100).round().double() * 1e7 + counts  # ties: most frequent first
+            ranked = [enc.decode([t]) for t in score.topk(16).indices.tolist()]
+            specific.append([t for t in ranked if "\ufffd" not in t][:8])  # no partial UTF-8
+        shuffled = e[frequent][torch.randperm(int(frequent.sum()), generator=gen)]
+        layers.append(
+            {
+                "load": [round(v, 4) for v in load.tolist()],
+                "purity": round(purity(toks[frequent], e[frequent]), 4),
+                "purity_shuffled": round(purity(toks[frequent], shuffled), 4),
+                "lift": lift,
+                "specific": specific,
+            }
+        )
+
+    ex = torch.tensor([enc.encode(ROUTING_TEXT)])
+    ex_choice = _first_choices(model, ex)
+    return {
+        "kinds": TOKEN_KINDS,
+        "kind_share": [
+            round((kind_of == k).float().mean().item(), 4) for k in range(len(TOKEN_KINDS))
+        ],
+        "n_tokens": len(toks),
+        "frequent_share": round(frequent.float().mean().item(), 4),
+        "layers": layers,
+        "example": {
+            "tokens": [enc.decode([t]) for t in ex[0].tolist()],
+            "experts": ex_choice.tolist(),
+        },
+    }
+
+
 def posttrain_examples(runs_dir: Path, n_problems: int = 300, seed: int = 0) -> dict | None:
     """Real samples behind the post-training explainers (CPU, seeded).
 
@@ -128,6 +263,7 @@ def posttrain_examples(runs_dir: Path, n_problems: int = 300, seed: int = 0) -> 
             "rewards": r[gi].tolist(), "advantages": [round(v, 3) for v in adv[gi].tolist()],
             "mixed_groups": float(((r.sum(1) > 0) & (r.sum(1) < 8)).float().mean()),
         }  # fmt: skip
+
         def one_digit_apart(x: list[int], y: list[int]) -> bool:
             tx, ty = text(x), text(y)
             return pt.EOT in y and len(tx) == len(ty) and sum(a != b for a, b in zip(tx, ty)) == 1  # noqa: B905
@@ -235,6 +371,8 @@ def techniques_report(runs_dir: str | Path = "runs") -> dict:
         log["wandb_group"] = json.loads((d / "config.json").read_text()).get("wandb_group", "")
         if d.name == "fineweb-hnet-s0":
             log["boundaries"] = hnet_boundaries(d)
+        if d.name == "fineweb-moe-s0":
+            log["routing"] = moe_routing(d)
         runs.append(log)
     post = [posttrain_log(d) for d in sorted(Path(runs_dir).glob("post-*")) if d.is_dir()]
     return {"baseline": BASELINE, "runs": runs, "posttrain": [p for p in post if p],
