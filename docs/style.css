@@ -401,3 +401,8 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .chunkview .c0 { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .chunkview .c1 { background: color-mix(in srgb, var(--neg) 18%, transparent); }
 #fig-chunks input[type=range] { width: min(260px, 50%); }
+/* MoE routing viewer */
+.routetext { font: 15px/2.3 var(--mono); }
+.rt { display: inline-block; border: 1px solid; border-radius: 4px; padding: 0 3px; margin: 0 1px; line-height: 1.6; white-space: pre; }
+.rt sub { font-size: 9px; opacity: .65; margin-left: 1px; }
+.routelegend { margin-top: 12px; font: 12px var(--mono); display: flex; flex-wrap: wrap; gap: 4px; }

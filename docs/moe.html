@@ -41,6 +41,7 @@
     <li><a href="#impl">Implementation</a></li>
     <li><a href="#results">Results</a></li>
     <li><a href="#experts">What the router learned</a></li>
+    <li><a href="#others">What others are doing</a></li>
     <li><a href="#limits">Limits</a></li>
     <li><a href="#reproduce">Reproduce</a></li>
   </ol>
@@ -124,6 +125,19 @@
     does, and add ST-MoE's router <em>z-loss</em>, <span class="m">$10^{-3} \cdot \overline{(\log \sum_e
     e^{z_e})^2}$</span>, which keeps the router's logits small so the softmax stays numerically tame in bfloat16. Both
     are added only to the training loss; every validation number on this page is the pure language-modelling loss.</p>
+  <p>Why this form works is clearest from its gradient. With <span class="m">$N$</span> tokens in the batch,
+    <span class="m">$P_e = \frac{1}{N}\sum_t p_{t,e}$</span>, and <span class="m">$f$</span> held fixed, the
+    gradient with respect to token <span class="m">$t$</span>'s router logit for expert <span class="m">$j$</span>
+    follows from the softmax derivative <span class="m">$\partial p_{t,e}/\partial z_{t,j} = p_{t,e}(\delta_{ej} - p_{t,j})$</span>:</p>
+  <div class="eq">$$\frac{\partial \mathcal{L}_{\text{balance}}}{\partial z_{t,j}}
+    = \frac{E}{N}\, p_{t,j}\Big(f_j - \sum_{e} p_{t,e} f_e\Big).$$</div>
+  <p>The bracket compares expert <span class="m">$j$</span>'s load with the average load of the experts this token
+    leans towards. Gradient descent lowers the logit of experts busier than that average and raises the others, and
+    the factor <span class="m">$p_{t,j}$</span> concentrates the push on experts the token already favours. Every
+    token is nudged from crowded experts towards idle ones in proportion to the crowding, and once every
+    <span class="m">$f_e$</span> equals <span class="m">$1/E$</span> the bracket is zero for every token and the loss
+    stops acting. It never says which tokens should go where; that is left to the language-modelling loss, which is
+    why balance and specialisation can coexist.</p>
   <p>The loss trades balance against quality: pushing tokens away from the expert the router prefers costs some
     loss on those tokens. DeepSeek-V3 avoids the trade by balancing with a per-expert bias that only affects
     selection, not the output weights. We keep the classic auxiliary loss, which is simpler and well understood at
@@ -223,9 +237,79 @@
     end every expert in every layer receives between 10% and 15% of the assignments (Figure 3). No expert has
     collapsed, and the balance loss is doing its job.</p>
   <p>Balance in aggregate does not mean the experts are interchangeable. The balance loss constrains only how many
-    tokens each expert gets, not which ones, and the fact that the MoE model matches a dense model twice its compute
-    says the experts must hold different knowledge. We have not measured which tokens go where. Studies of larger
-    MoE models find that routing follows token identity and syntax more than topic (Jiang et al. 2024).</p>
+    tokens each expert gets, not which ones. To see which, we ran the final model on 64 random validation windows
+    (65,536 tokens) and recorded every token's first-choice expert in every layer.</p>
+  <p><b>The token decides most of it.</b> For each token that occurs at least 20 times in the sample (56% of all
+    tokens), Figure 5 measures how often it goes to the expert it uses most. In the first layer the answer is 99%:
+    the router is in effect a fixed lookup from token to expert, which is natural, since the first layer's input is
+    little more than the token's embedding. Context matters more further up, but the share stays between 70% and
+    82%, against about 25% when the same choices are shuffled across tokens.</p>
+  <figure class="wide" id="fig-purity">
+    <div class="panel">
+      <svg id="purityChart" class="chart" role="img" aria-label="Share of a token's routings that go to its most common expert, per layer"></svg>
+    </div>
+    <figcaption><b>Figure 5.</b> For tokens seen at least 20 times in 65,536 validation tokens, the share of their
+      occurrences routed (first choice) to that token's most common expert, per layer. Grey: the same expert
+      choices shuffled across tokens, which keeps each expert's load and removes any link to the token.</figcaption>
+  </figure>
+  <p><b>What the experts are for.</b> Figure 6 groups tokens into seven kinds and shows how much more or less often
+    each expert receives each kind than its overall load would predict. In the first layer the split follows the
+    form of the token. E1 receives numbers at four times its usual rate, together with years, month names and
+    company names. Punctuation goes to E4, E6 and E7. E7 receives every line break and every end-of-document token.
+    E2 and E8 take word pieces that continue a previous token. By the last layer the split is grammatical: E5 takes
+    modal verbs (may, would, could, should, might), E3 articles and possessives (the, his, their, its), E4 subject
+    pronouns (he, it, who, she), E7 forms of <i>be</i> and words that open a clause (if, how, when), and E8
+    punctuation, line breaks and document ends. Figure 7 follows one sentence, which we wrote, through the
+    layers.</p>
+  <figure class="wide" id="fig-lift">
+    <div class="ctl chips tight" id="liftLayers"></div>
+    <div class="panel" style="overflow-x:auto">
+      <svg id="liftChart" class="chart tall" role="img" aria-label="How often each expert receives each kind of token, relative to its load"></svg>
+    </div>
+    <figcaption><b>Figure 6.</b> Each cell is the share of a kind of token routed (first choice) to an expert,
+      divided by that expert's share of all tokens: 1× means no preference, orange above, blue below. Below each
+      expert, the tokens seen at least 30 times whose occurrences go to it most often (␣ is a leading space, ↵ a
+      line break, ⟨end⟩ the end-of-document token). Same 65,536 validation tokens as Figure 5.</figcaption>
+  </figure>
+  <figure class="wide" id="fig-route">
+    <div class="ctl chips tight" id="routeLayers"></div>
+    <div class="panel">
+      <div class="routetext" id="routeText"></div>
+      <div class="routelegend" id="routeLegend"></div>
+    </div>
+    <figcaption><b>Figure 7.</b> First-choice expert of each token of one sentence in the trained model, by layer.
+      In layer 1 the same token always gets the same expert (both commas, both full stops); by layer 8 the router
+      groups tokens by role.</figcaption>
+  </figure>
+  <p>This matches what has been reported for much larger models. In Mixtral, routing follows syntax and token
+    identity more than topic (Jiang et al. 2024); OpenMoE (Xue et al. 2024) calls this context-independent
+    specialisation and finds it fixed early in training. It suggests one way the experts help: different kinds of
+    token need different transformations, and an expert that mostly sees numbers, or modal verbs, can spend its
+    parameters on them alone. We have not tested this directly, for instance by removing one expert and measuring
+    which tokens get worse.</p>
+
+  <h2 id="others">What others are doing</h2>
+  <p><b>Who chooses.</b> In our layer each token picks its experts, so balance has to be encouraged. Expert-choice
+    routing (Zhou et al. 2022) reverses the direction: each expert takes the tokens that score highest for it, up to
+    a fixed capacity. Balance then holds by construction and a token can receive any number of experts, including
+    none. The cost is that a token's routing depends on the other tokens in the batch, including later ones, which
+    does not fit generation one token at a time without extra machinery.</p>
+  <p><b>Balance without a loss.</b> The auxiliary loss's gradient competes with the language-modelling gradient.
+    Loss-free balancing (Wang et al. 2024), used in DeepSeek-V3, adds a bias per expert to the router scores only
+    when choosing the top <span class="m">$k$</span>, raises it for underloaded experts and lowers it for overloaded
+    ones after each step, and leaves the output weights untouched. The authors report both better loss and better
+    balance than with an auxiliary loss, in models of up to 3B parameters.</p>
+  <p><b>Smaller and shared experts.</b> Krajewski et al. (2024) treat expert size as a hyperparameter, which they
+    call granularity, and find in their scaling laws that experts as large as the dense MLP, as in Switch and
+    Mixtral, are rarely optimal. DeepSeekMoE adds a few shared experts that every token uses, so common knowledge is
+    not copied into every routed expert. Recent open models use many small experts: OLMoE (Muennighoff et al. 2024)
+    has 64 per layer with 8 active, and DeepSeek-V3 has 256 routed experts with 8 active plus one shared. Our 8
+    experts with 2 active are at the coarse end of this range; Figure 6 suggests why finer experts could help, since
+    even 8 experts end up divided among a handful of token classes.</p>
+  <p><b>What the experts learn.</b> OLMoE's analysis finds that routing settles early in training, that experts
+    specialise by domain and by vocabulary, and that pairs of experts are rarely active together. OpenMoE's finding
+    that routing depends on the token more than on its context is the one our measurement reproduces most
+    directly.</p>
 
   <h2 id="limits">Limits</h2>
   <p>One seed per model. A single MoE configuration (8 experts, top-2, capacity factor 1.25, balance weight 0.01) and
@@ -253,6 +337,11 @@ uv run pytest tests/test_moe.py</code></pre><button type="button" id="copy">Copy
     <li>A. Jiang et al. <a href="https://arxiv.org/abs/2401.04088">Mixtral of experts</a>, 2024.</li>
     <li>D. Dai et al. <a href="https://arxiv.org/abs/2401.06066">DeepSeekMoE: towards ultimate expert specialization in mixture-of-experts language models</a>, 2024.</li>
     <li>DeepSeek-AI. <a href="https://arxiv.org/abs/2412.19437">DeepSeek-V3 technical report</a>, 2024.</li>
+    <li>Y. Zhou et al. <a href="https://arxiv.org/abs/2202.09368">Mixture-of-experts with expert choice routing</a>, NeurIPS 2022.</li>
+    <li>L. Wang, H. Gao, C. Zhao, X. Sun and D. Dai. <a href="https://arxiv.org/abs/2408.15664">Auxiliary-loss-free load balancing strategy for mixture-of-experts</a>, 2024.</li>
+    <li>J. Krajewski et al. <a href="https://arxiv.org/abs/2402.07871">Scaling laws for fine-grained mixture of experts</a>, ICML 2024.</li>
+    <li>N. Muennighoff et al. <a href="https://arxiv.org/abs/2409.02060">OLMoE: open mixture-of-experts language models</a>, ICLR 2025.</li>
+    <li>F. Xue et al. <a href="https://arxiv.org/abs/2402.01739">OpenMoE: an early effort on open mixture-of-experts language models</a>, 2024.</li>
   </ol>
 
 </article>
@@ -266,5 +355,6 @@ uv run pytest tests/test_moe.py</code></pre><button type="button" id="copy">Copy
 <script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
 <script defer src="common.js"></script>
 <script defer src="moe.js"></script>
+<script defer src="moe-figs.js"></script>
 </body>
 </html>
