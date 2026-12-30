@@ -617,11 +617,12 @@
         s += txt(l, t - 10, "val bpb minus GPT-2 row", "start", 0.55);
         const names = { rope: "+ RoPE", rmsnorm: "+ RMSNorm", swiglu: "+ SwiGLU (modern)" };
         series.forEach(([key, v], j) => {
-          s += `<polyline fill="none" stroke="${COL[key]}" stroke-width="2" points="${v.map((y, i) => `${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
+          s += `<polyline data-name="${names[key]}" data-vals="${v.map((y) => `${d(y)} bpb`).join("|")}" data-heads="${xs.map((x) => `${human(x)} tokens`).join("|")}" fill="none" stroke="${COL[key]}" stroke-width="2" points="${v.map((y, i) => `${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
           v.forEach((y, i) => (s += `<circle cx="${X(xs[i])}" cy="${Y(y)}" r="3" fill="${COL[key]}"><title>${names[key]}, ${human(xs[i])} tokens: ${d(y)} bpb</title></circle>`));
           s += txt(w - r - 4, Y(lo) + 14 + 0 - (2 - j) * 16 - 8, `${names[key]}: ${d(abl[key].final_bpb - g.final_bpb)}`, "end", 0.95, 12, `fill="${COL[key]}"`);
         });
         svg.innerHTML = s;
+        MG.hover(svg);
       }
       observe($("ablateChart"), drawAblate);
     }

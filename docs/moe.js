@@ -111,11 +111,12 @@
       s += txt(w - r, h - 2, "training tokens", "end", 0.5) + txt(l, t - 10, "val bpb minus dense baseline", "start", 0.55);
       const COL = { moe: ACC, dense: NEG }, NAME = { moe: "MoE (same compute)", dense: "dense, same total params" };
       series.forEach(([key, v], j) => {
-        s += `<polyline fill="none" stroke="${COL[key]}" stroke-width="2" points="${v.map((y, i) => `${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
+        s += `<polyline data-name="${NAME[key]}" data-vals="${v.map((y) => `${signed(y)} bpb`).join("|")}" data-heads="${xs.map((x) => `${human(x)} tokens`).join("|")}" fill="none" stroke="${COL[key]}" stroke-width="2" points="${v.map((y, i) => `${X(xs[i]).toFixed(1)},${Y(y).toFixed(1)}`).join(" ")}"/>`;
         v.forEach((y, i) => (s += `<circle cx="${X(xs[i])}" cy="${Y(y)}" r="3" fill="${COL[key]}"><title>${NAME[key]}, ${human(xs[i])} tokens: ${signed(y)} bpb</title></circle>`));
         s += txt(w - r - 4, t + 12 + j * 16, `${NAME[key]}: ${signed(runs[key].final_bpb - base.final_bpb)}`, "end", 0.95, 12, `fill="${COL[key]}"`);
       });
       svg.innerHTML = s;
+      MG.hover(svg);
     }
     observe($("moeCurves"), drawCurves);
 

@@ -98,13 +98,14 @@
     const ends = [];
     series.forEach(([run, xs, name, col]) => {
       const pts = run.eval.bpb.map((v, i) => [xs[i], v]).filter((_, i) => i > 0);
-      s += `<polyline fill="none" stroke="${col}" stroke-width="2" points="${pts.map(([x, v]) => `${X(x).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/>`;
+      s += `<polyline data-name="${name}" data-vals="${pts.map(([, v]) => `${v.toFixed(4)} bpb`).join("|")}" data-heads="${pts.map(([x]) => `${Math.round(x / 1e6)}M tokens of text`).join("|")}" fill="none" stroke="${col}" stroke-width="2" points="${pts.map(([x, v]) => `${X(x).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/>`;
       ends.push([Y(pts.at(-1)[1]), `${name}: ${run.final_bpb.toFixed(4)}`, col]);
     });
     ends.sort((a, c) => a[0] - c[0]);
     for (let i = 1; i < ends.length; i++) ends[i][0] = Math.max(ends[i][0], ends[i - 1][0] + 14);
     for (const [y, label, col] of ends) s += txt(w - r + 8, y + 4, label, "start", 0.95, 11, `fill="${col}"`);
     svg.innerHTML = s;
+    MG.hover(svg);
   }
 
   function drawRatio(diag) {

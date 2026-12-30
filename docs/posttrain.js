@@ -57,7 +57,7 @@
       keys.forEach((key) => {
         const [, , label, col] = RUNS.find((x) => x[0] === key), e = runs[key].eval;
         for (const [arr, dash] of [[e.acc, ""], [e.acc_t1, "5 4"]])
-          s += `<polyline fill="none" stroke="${col}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${arr.map((v, i) => `${X(e.step[i]).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/>`;
+          s += `<polyline data-name="${label.replace("+ ", "")}${dash ? ", sampled" : ", greedy"}" data-vals="${arr.map(pct).join("|")}" data-heads="${e.step.map((x) => `step ${x}`).join("|")}" fill="none" stroke="${col}" stroke-width="2" ${dash ? `stroke-dasharray="${dash}"` : ""} points="${arr.map((v, i) => `${X(e.step[i]).toFixed(1)},${Y(v).toFixed(1)}`).join(" ")}"/>`;
         ends.push([Y(e.acc.at(-1)), `${label.replace("+ ", "").replace(", lr ", " ")}: ${pct(e.acc.at(-1))}`, col]);
       });
       // spread end labels so they don't overlap
@@ -65,6 +65,7 @@
       for (let i = 1; i < ends.length; i++) ends[i][0] = Math.max(ends[i][0], ends[i - 1][0] + 14);
       for (const [y, label, col] of ends) s += txt(w - r + 8, y + 4, label, "start", 0.95, 11, `fill="${col}"`);
       svg.innerHTML = s;
+      MG.hover(svg);
     }
     observe($("accChart"), drawAcc);
 

@@ -109,5 +109,48 @@ window.MG = (() => {
     document.querySelector(".summary").after(p);
   };
 
-  return { $, esc, show, LN2, resolved, rgb, onTheme, hidpi, loadFailed };
+  // Hover readout for line charts. Tag each polyline with data-name, data-vals and data-heads
+  // ("|"-separated, one entry per point) and call hover(svg) after every redraw.
+  const hover = (svg) => {
+    if (svg._hoverBound) return;
+    svg._hoverBound = true;
+    const clear = () => svg.querySelector("g.hov")?.remove();
+    const move = (e) => {
+      const lines = [...svg.querySelectorAll("polyline[data-name]")];
+      if (!lines.length) return;
+      const rect = svg.getBoundingClientRect(), vb = svg.viewBox.baseVal;
+      const k = vb && vb.width ? vb.width / rect.width : 1;
+      const mx = (e.clientX - rect.left) * k;
+      let best = null;
+      const rows = lines.map((pl) => {
+        const pts = pl.getAttribute("points").trim().split(/\s+/).map((q) => q.split(",").map(Number));
+        let j = 0;
+        pts.forEach((q, i) => { if (Math.abs(q[0] - mx) < Math.abs(pts[j][0] - mx)) j = i; });
+        const d = Math.abs(pts[j][0] - mx);
+        const row = { pl, x: pts[j][0], y: pts[j][1], j, d };
+        if (!best || d < best.d) best = row;
+        return row;
+      });
+      if (best.d > 40 * k) return clear();
+      clear();
+      const col = (pl) => pl.getAttribute("stroke");
+      const head = (best.pl.dataset.heads || "").split("|")[best.j] || "";
+      const texts = rows.filter((r) => Math.abs(r.x - best.x) < 12 * k).map((r) => [col(r.pl), `${r.pl.dataset.name}: ${(r.pl.dataset.vals || "").split("|")[r.j]}`]);
+      const W = vb && vb.width ? vb.width : rect.width, top = Math.min(...rows.map((r) => r.y)) - 6;
+      const bw = Math.max(head.length, ...texts.map(([, t]) => t.length)) * 6.3 + 16, bh = 16 * (texts.length + (head ? 1 : 0)) + 8;
+      const bx = Math.max(4, Math.min(W - bw - 4, best.x + 12 + bw > W ? best.x - 12 - bw : best.x + 12)), by = Math.max(4, Math.min(top, (vb && vb.height ? vb.height : rect.height) - bh - 4));
+      let g = `<g class="hov" pointer-events="none"><line x1="${best.x}" x2="${best.x}" y1="0" y2="${vb && vb.height ? vb.height : rect.height}" stroke="currentColor" stroke-opacity="0.25"/>`;
+      rows.filter((r) => Math.abs(r.x - best.x) < 12 * k).forEach((r) => { g += `<circle cx="${r.x}" cy="${r.y}" r="4.5" fill="${col(r.pl)}" stroke="var(--panel)" stroke-width="1.5"/>`; });
+      g += `<rect x="${bx}" y="${by}" width="${bw}" height="${bh}" rx="6" fill="var(--bg)" fill-opacity="0.94" stroke="currentColor" stroke-opacity="0.2"/>`;
+      let ty = by + 17;
+      if (head) { g += `<text x="${bx + 8}" y="${ty}" font-size="11" font-weight="600" fill="currentColor" fill-opacity="0.85">${esc(head)}</text>`; ty += 16; }
+      texts.forEach(([c, t]) => { g += `<text x="${bx + 8}" y="${ty}" font-size="11" fill="${c}">${esc(t)}</text>`; ty += 16; });
+      svg.insertAdjacentHTML("beforeend", g + "</g>");
+    };
+    svg.addEventListener("pointermove", move);
+    svg.addEventListener("pointerdown", move);
+    svg.addEventListener("pointerleave", clear);
+  };
+
+  return { $, esc, show, LN2, resolved, rgb, onTheme, hidpi, loadFailed, hover };
 })();
