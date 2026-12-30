@@ -21,29 +21,52 @@
 
   // ---------- figure 1: diagram ----------
   const PAL = ["var(--accent)", "var(--neg)", "var(--c3)", "#9b6bd6", "#c9a227", "#d0508a", "#4aa3c7", "#7a8a2e"];
+  // Baseline on the left, the chosen model on the right, unrolled; real numbers once the data loads.
+  let diagSel = "L4x2", RUNS = {};
   function drawDiagram() {
-    const svg = $("loopDiagram"), [w, h] = size(svg);
+    const svg = $("loopDiagram"), w = svg.clientWidth;
     if (!w) return;
-    const cols = [["8 distinct blocks", 8], ["4 blocks × 2", 4], ["2 blocks × 4", 2]];
-    const cw = w / 3, bh = Math.min(22, (h - 50) / 8 - 4), bw = Math.min(120, cw - 40);
+    const H = 420;
+    svg.style.height = `${H}px`;
+    const cols = [MODELS.find((m) => m[0] === "L8"), MODELS.find((m) => m[0] === diagSel)];
+    const maxN = Math.max(...cols.map((m) => m[3] * m[4])), gap = 3, base = H - 96;
+    const cw = w / 2, bh = Math.min(22, (base - 52) / maxN - gap), bw = Math.min(130, cw - 60);
     let s = "";
-    cols.forEach(([name, distinct], c) => {
-      const x = cw * (c + 0.5);
-      s += txt(x, 16, name, "middle", 0.8, 12);
-      for (let i = 0; i < 8; i++) {
-        const y = h - 18 - (i + 1) * (bh + 4), id = i % distinct;
-        s += `<rect x="${x - bw / 2}" y="${y}" width="${bw}" height="${bh}" rx="5" fill="${PAL[id]}" fill-opacity="0.22" stroke="${PAL[id]}" stroke-opacity="0.8"/>`;
-        s += txt(x, y + bh / 2 + 4, `B${id + 1}`, "middle", 0.85, 11);
+    cols.forEach(([key, , label, L, Rr], c) => {
+      const x = cw * (c + 0.5), n = L * Rr;
+      s += txt(x, 16, label, "middle", 0.9, 12.5, 'font-weight="600"');
+      s += txt(x, 32, Rr > 1 ? `${L} distinct blocks, applied ${Rr} times` : `${L} distinct blocks`, "middle", 0.55, 10.5);
+      for (let i = 0; i < n; i++) {
+        const y = base - (i + 1) * (bh + gap), id = i % L, col = L <= PAL.length ? PAL[id] : `hsl(${Math.round((id * 360) / L)}, 55%, 50%)`;
+        s += `<rect x="${x - bw / 2}" y="${y}" width="${bw}" height="${bh}" rx="4" fill="${col}" fill-opacity="0.22" stroke="${col}" stroke-opacity="0.8"/>`;
+        s += txt(x, y + bh / 2 + 4, `B${id + 1}`, "middle", 0.85, 10);
+        if (Rr > 1 && id === 0 && i > 0) s += `<line x1="${x - bw / 2 - 10}" x2="${x + bw / 2 + 10}" y1="${y + bh + gap / 2}" y2="${y + bh + gap / 2}" stroke="currentColor" stroke-opacity="0.35" stroke-dasharray="3 3"/>` + (w < 520 ? "" : txt(x + bw / 2 + 14, y + bh + 4, `loop ${Math.floor(i / L) + 1}`, "start", 0.5, 9.5));
       }
-      s += txt(x, h - 4, `${(distinct * 3.21).toFixed(1)}M block params`, "middle", 0.55, 10);
+      const r = RUNS[key];
+      const lines = [`${(L * 3.21).toFixed(1)}M block parameters`, `${n} block applications per token`];
+      if (r) {
+        lines.push(`${(r.flops_per_token / 1e9).toFixed(3)} GFLOPs per token`);
+        lines.push(`${r.final_bpb.toFixed(4)} bits per byte`);
+        if (key !== "L8") lines.push(`${signed(r.final_bpb - RUNS.L8.final_bpb)} vs the baseline`);
+      }
+      lines.forEach((t, j) => { s += txt(x, base + 18 + j * 15, t, "middle", j >= 3 ? 0.9 : 0.6, j >= 3 ? 11.5 : 10.5, j >= 3 ? 'font-weight="600"' : ""); });
     });
+    s += `<line x1="${cw}" x2="${cw}" y1="44" y2="${H - 10}" stroke="currentColor" stroke-opacity="0.1"/>`;
     svg.innerHTML = s;
   }
   observe($("loopDiagram"), drawDiagram);
+  const dBtns = [...document.querySelectorAll("#loopPick button")];
+  dBtns.forEach((b) => b.addEventListener("click", () => {
+    diagSel = b.dataset.m;
+    dBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    drawDiagram();
+  }));
 
   function start(D) {
     const byName = Object.fromEntries(D.runs.map((r) => [r.name, r]));
     const runs = Object.fromEntries(MODELS.map(([key, name]) => [key, byName[name]]).filter(([, r]) => r));
+    RUNS = runs;
+    drawDiagram();
     const blockParams = (r) => r.n_params - 50304 * 512; // minus the tied embedding / output layer
 
     // table 1: design (from configs, so it shows before the runs finish)
@@ -84,12 +107,39 @@
       line(["L4", "L8", "L16"], ACC);
       line(["L4", "L4x2", "L4x4"], NEG);
       for (const p of pts) {
-        const col = p.L === 2 ? C3 : p.R > 1 ? NEG : ACC;
-        s += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="5" fill="${col}"><title>${p.label}: ${p.y.toFixed(4)} bpb, ${p.x.toFixed(3)} GFLOPs/token</title></circle>`;
-        s += txt(X(p.x) + 8, Y(p.y) - 7, p.label, "start", 0.9, 11, `fill="${col}"`);
+        const col = p.L === 2 ? C3 : p.R > 1 ? NEG : ACC, on = p.key === hover;
+        s += `<circle cx="${X(p.x)}" cy="${Y(p.y)}" r="${on ? 8 : 5}" fill="${col}" ${on ? 'stroke="var(--panel)" stroke-width="2"' : ""}/>`;
+        s += txt(X(p.x) + 9, Y(p.y) - 8, p.label, "start", 0.9, 11, `fill="${col}"`);
       }
+      // readout for the hovered point, as text under the chart
+      const p = pts.find((q) => q.key === hover);
+      $("frontierInfo").innerHTML = p ? describe(p).map((t, j) => (j === 0 ? `<b>${t}</b>` : t)).join(" · ") : "Hover over or tap a point for its numbers.";
       svg.innerHTML = s;
+      svg._pts = pts.map((q) => ({ key: q.key, x: X(q.x), y: Y(q.y) }));
     }
+    let hover = null;
+    function describe(p) {
+      const r = runs[p.key], out = [`${p.label}: ${p.y.toFixed(4)} bits per byte`, `${(blockParams(r) / 1e6).toFixed(1)}M block parameters`, `${p.x.toFixed(3)} GFLOPs per token`, `${Math.round(r.tokens_per_s / 1e3)}k tokens/s`];
+      if (p.R > 1 && runs.L4) {
+        const distinct = { 2: runs.L8, 4: runs.L16 }[p.R];
+        const loopsOf = p.L === 4 && distinct;
+        if (loopsOf) {
+          const share = (runs.L4.final_bpb - r.final_bpb) / (runs.L4.final_bpb - distinct.final_bpb);
+          out.push(`recovers ${Math.round(share * 100)}% of the gain from L4 to ${p.R === 2 ? "L8" : "L16"}, at the same FLOPs`);
+        }
+      }
+      return out;
+    }
+    const svgF = $("frontierChart");
+    const pick = (e) => {
+      const rect = svgF.getBoundingClientRect(), mx = e.clientX - rect.left, my = e.clientY - rect.top;
+      let best = null, bd = 28;
+      for (const q of svgF._pts || []) { const d = Math.hypot(q.x - mx, q.y - my); if (d < bd) { bd = d; best = q.key; } }
+      if (best !== hover) { hover = best; drawFrontier(); }
+    };
+    svgF.addEventListener("pointermove", pick);
+    svgF.addEventListener("pointerdown", pick);
+    svgF.addEventListener("pointerleave", () => { hover = null; drawFrontier(); });
     observe($("frontierChart"), drawFrontier);
   }
 

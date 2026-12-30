@@ -91,12 +91,21 @@
 
   <figure class="wide" id="fig-diagram">
     <div class="panel">
+      <div class="ctl chips tight" id="loopPick">
+        <span class="lbl">compare L8 with</span>
+        <button type="button" data-m="L4" aria-pressed="false">L4</button>
+        <button type="button" data-m="L4x2" aria-pressed="true">L4×2</button>
+        <button type="button" data-m="L4x4" aria-pressed="false">L4×4</button>
+        <button type="button" data-m="L2x4" aria-pressed="false">L2×4</button>
+        <button type="button" data-m="L16" aria-pressed="false">L16</button>
+      </div>
       <svg id="loopDiagram" class="chart" role="img" aria-label="Diagram of unshared and looped block stacks"></svg>
     </div>
-    <figcaption><b>Figure 1.</b> Three models with 8 block applications per token. Left: the baseline, 8 distinct
-      blocks. Middle: 4 blocks applied twice. Right: 2 blocks applied four times. Blocks of the same colour share their
-      weights. All three cost the same FLOPs per token; the looped ones have half and a quarter of the block
-      parameters.</figcaption>
+    <figcaption><b>Figure 1.</b> The baseline's 8 distinct blocks (left) against another of our models, unrolled
+      (right; choose it above). Blocks of the same colour share their weights, and dashed lines mark the start of each
+      loop. L4×2 and L2×4 cost the same FLOPs per token as the baseline with a half and a quarter of its block
+      parameters; L4×4 costs as much as L16 with a quarter of its. The numbers under each stack are from the trained
+      runs.</figcaption>
   </figure>
 
   <p>Two details follow from the unrolled view. First, the output projections of each block are initialised with
@@ -152,12 +161,13 @@
   <figure class="wide" id="fig-frontier">
     <div class="panel">
       <svg id="frontierChart" class="chart tall" role="img" aria-label="Validation bits per byte against FLOPs per token for looped and unlooped models"></svg>
+      <p class="pgstatus" id="frontierInfo"></p>
     </div>
     <figcaption><b>Figure 2.</b> Final validation bits per byte against training FLOPs per token. Blue: unshared
       models (every block distinct), whose parameters grow with compute. Orange: models with 4 distinct blocks, looped
       1, 2 and 4 times, whose parameters stay fixed. Green: 2 blocks looped 4 times. A looped point close to the blue
       line at the same FLOPs means compute alone buys most of the gain from depth; a point close to its unlooped start
-      means it buys little.</figcaption>
+      means it buys little. Hover over or tap a point for its numbers.</figcaption>
   </figure>
   <p>Figure 2 puts both kinds of size on one picture. The unshared models (blue) fall steeply as compute grows,
     because their parameters grow with it. The looped models (orange) start at the same point and fall at about a
