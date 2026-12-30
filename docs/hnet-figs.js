@@ -89,21 +89,22 @@
   }).catch(() => {});
 
   // ---------- Figure 2: dynamic chunking, step by step (toy numbers) ----------
-  const HUES = [[47, 91, 211], [212, 102, 28], [19, 138, 106], [150, 80, 190]];
+  const HUES = [[47, 91, 211], [212, 102, 28], [19, 138, 106], [150, 80, 190], [190, 150, 20], [30, 150, 180], [200, 60, 60], [120, 90, 50]];
+  const dc = { p: [1, 0.08, 0.93, 0.1, 0.06, 0.12, 0.55, 0.2, 0.1, 0.07, 0.91, 0.15, 0.09], sel: 6 };
   const mix = (a, c, t) => a.map((v, i) => Math.round(t * v + (1 - t) * c[i]));
   const rgb = (c) => `rgb(${c.join(",")})`;
   function drawSteps() {
     const svg = $("dcDiagram"), w = svg.clientWidth;
     if (!w) return;
     const narrow = w < 640;
-    fit(svg, narrow ? 500 : 420);
+    fit(svg, narrow ? 510 : 420);
     const text = "a big cat sat";
-    const p = [1, 0.08, 0.93, 0.1, 0.06, 0.12, 0.55, 0.2, 0.1, 0.07, 0.91, 0.15, 0.09];
+    const p = dc.p;
     const b = p.map((v) => v >= 0.5);
     const starts = b.map((v, i) => (v ? i : -1)).filter((i) => i >= 0);
     const left = narrow ? 10 : 200, right = 14, n = text.length;
     const cell = Math.min(46, (w - left - right) / n), x0 = left, X = (i) => x0 + (i + 0.5) * cell;
-    const rows = narrow ? [40, 175, 280, 385] : [40, 140, 240, 330];
+    const rows = narrow ? [40, 175, 290, 395] : [40, 140, 240, 330];
     const head = (k, t, sub) => narrow
       ? T(10, rows[k] - 22, `${"①②③④"[k]} ${t}`, { anchor: "start", op: 0.9, size: 12, weight: 600 }) + T(10, rows[k] - 8, sub, { anchor: "start", op: 0.55, size: 10.5 })
       : T(10, rows[k] + 4, `${"①②③④"[k]} ${t}`, { anchor: "start", op: 0.9, size: 12.5, weight: 600 }) + T(26, rows[k] + 20, sub, { anchor: "start", op: 0.55, size: 10.5 });
@@ -113,7 +114,9 @@
     s += head(0, "route", "p_t = ½(1 − cos(q_t, k_t−1))");
     s += L(x0, by - bh / 2, x0 + cell * n, by - bh / 2, "currentColor", 0.4, { dash: "4 3" });
     for (let i = 0; i < n; i++) {
+      if (i === dc.sel) s += `<rect x="${X(i) - cell / 2 + 1}" y="${by - bh - 6}" width="${cell - 2}" height="${bh + 26}" rx="4" fill="currentColor" fill-opacity="0.07" stroke="currentColor" stroke-opacity="0.35"/>`;
       s += `<rect x="${X(i) - cell * 0.28}" y="${by - p[i] * bh}" width="${cell * 0.56}" height="${p[i] * bh}" rx="1.5" fill="${b[i] ? NEG : "currentColor"}" fill-opacity="${b[i] ? 0.85 : 0.22}"/>`;
+      if (i > 0) s += `<rect data-i="${i}" x="${X(i) - cell / 2}" y="${by - bh - 6}" width="${cell}" height="${bh + 26}" fill="transparent" style="cursor:pointer"/>`;
       s += T(X(i), by + 14, show(text[i]), { mono: true, op: 0.9, size: 12 });
       if (b[i] || p[i] > 0.3) s += T(X(i), by - p[i] * bh - 4, p[i].toFixed(2), { size: 9.5, op: 0.7 });
     }
@@ -123,18 +126,20 @@
     const ck = (k) => x0 + (k + 0.5) * cell * 1.6, cb = Math.min(32, cell * 1.35);
     starts.forEach((st, k) => {
       s += L(X(st), by + 20, ck(k), dy - 12, NEG, 0.45);
-      s += R(ck(k) - cb / 2, dy - 10, cb, 22, rgb(HUES[k]), 0.85, 4, 1);
+      s += R(ck(k) - cb / 2, dy - 10, cb, 22, rgb(HUES[k % HUES.length]), 0.85, 4, 1);
       s += T(ck(k), dy + 26, `P=${p[st].toFixed(2)}`, { size: 10, op: 0.7 });
     });
-    s += T(ck(starts.length - 1) + 30, dy + 5, `${n} bytes → ${starts.length} chunks for ℳ`, { anchor: "start", size: 11, op: 0.6 });
+    s += narrow
+      ? T(w - 8, rows[1] - 22, `${n} bytes → ${starts.length} chunks`, { anchor: "end", size: 10.5, op: 0.6 })
+      : T(ck(starts.length - 1) + 30, dy + 5, `${n} bytes → ${starts.length} chunks for ℳ`, { anchor: "start", size: 11, op: 0.6 });
     // 3. smooth (on the main network's outputs; colours stand for vectors)
     const sy = rows[2] + (narrow ? 34 : 14);
     s += head(2, "smooth", "z̄_k = P_k ẑ_k + (1 − P_k) z̄_k−1");
     let prev = HUES[0];
-    const smoothed = starts.map((st, k) => (prev = k === 0 ? HUES[0] : mix(HUES[k], prev, p[st])));
+    const smoothed = starts.map((st, k) => (prev = k === 0 ? HUES[0] : mix(HUES[k % HUES.length], prev, p[st])));
     starts.forEach((st, k) => {
       s += R(ck(k) - cb / 2, sy - 10, cb, 22, rgb(smoothed[k]), 0.9, 4, 1);
-      if (p[st] < 0.9) s += T(ck(k) + 22, sy + 26, "unsure: blended with the chunk before", { anchor: "start", size: 10, op: 0.65 });
+      if (k > 0 && p[st] < 0.9) s += T(ck(k), sy + 26, narrow ? `${Math.round((1 - p[st]) * 100)}%` : `${Math.round((1 - p[st]) * 100)}% previous`, { size: 9.5, op: 0.7 });
     });
     // 4. upsample
     const uy = rows[3] + (narrow ? 34 : 14);
@@ -147,8 +152,21 @@
     }
     s += T(x0 + cell * n, uy + 42, "c_t: the router's confidence (forward value 1, gradient of c_t)", { anchor: "end", size: 10, op: 0.55 });
     svg.innerHTML = s;
+    const out = $("dcOut"), sl = $("dcSlider");
+    if (out) {
+      out.textContent = p[dc.sel].toFixed(2);
+      $("dcByte").textContent = `“${text[dc.sel] === " " ? "␣" : text[dc.sel]}”`;
+      sl.value = p[dc.sel];
+    }
   }
   watch($("dcDiagram"), drawSteps);
+  $("dcDiagram").addEventListener("click", (e) => {
+    const i = e.target.dataset && e.target.dataset.i;
+    if (i == null) return;
+    dc.sel = +i;
+    drawSteps();
+  });
+  if ($("dcSlider")) $("dcSlider").addEventListener("input", (e) => { dc.p[dc.sel] = +e.target.value; drawSteps(); });
 
   // ---------- Figure 3: a Mamba-2 layer ----------
   function drawMamba() {
@@ -158,47 +176,67 @@
     if (!w) return;
     const W = Math.max(w, 780), sc = w / W;
     fit(svg, Math.round(250 * sc));
-    const bx = (x, y, bw, t, col = "currentColor", op = 0.06, sub = "") =>
-      R(x, y - 15, bw, 30, col, op, 6, 0.55) + T(x + bw / 2, y + (sub ? -1 : 4), t, { op: 0.9, size: 11.5 }) + (sub ? T(x + bw / 2, y + 11, sub, { op: 0.55, size: 9.5 }) : "");
+    const hit = (key, x, y, bw, bh) =>
+      (mambaSel === key ? `<rect x="${x - 3}" y="${y - 3}" width="${bw + 6}" height="${bh + 6}" rx="8" fill="none" stroke="var(--accent)" stroke-width="2"/>` : "") +
+      `<rect data-part="${key}" x="${x}" y="${y}" width="${bw}" height="${bh}" fill="transparent" style="cursor:pointer"/>`;
+    const bx = (x, y, bw, t, col = "currentColor", op = 0.06, sub = "", key = "") =>
+      R(x, y - 15, bw, 30, col, op, 6, 0.55) + T(x + bw / 2, y + (sub ? -1 : 4), t, { op: 0.9, size: 11.5 }) + (sub ? T(x + bw / 2, y + 11, sub, { op: 0.55, size: 9.5 }) : "") + (key ? hit(key, x, y - 15, bw, 30) : "");
     const A = (x1, y1, x2, y2) => L(x1, y1, x2, y2, "currentColor", 0.5, { arrow: "ah-m" });
     const yT = 50, yM = 125, yB = 200;
     let s = marker("ah-m");
     s += T(14, yM + 4, "x", { anchor: "start", op: 0.9, size: 13, italic: true }) + A(26, yM, 52, yM);
-    s += bx(54, yM, 72, "Linear", "currentColor", 0.06, "in_proj");
+    s += bx(54, yM, 72, "Linear", "currentColor", 0.06, "in_proj", "in");
     // three outputs of in_proj
     s += `<path d="M126,${yM} H146 V${yT} H560" fill="none" stroke="currentColor" stroke-opacity="0.5" marker-end="url(#ah-m)"/>` + T(200, yT - 6, "z (gate)", { op: 0.6, size: 10.5 });
     s += A(126, yM, 170, yM) + T(150, yM - 6, "x, B, C", { op: 0.6, size: 10 });
     s += `<path d="M146,${yM} V${yB} H294" fill="none" stroke="currentColor" stroke-opacity="0.5" marker-end="url(#ah-m)"/>` + T(200, yB - 6, "Δ", { op: 0.6, size: 11 });
-    s += bx(172, yM, 74, "Conv1d", ACC, 0.1, "causal, k = 4") + A(246, yM, 264, yM);
-    s += bx(266, yM, 50, "SiLU", ACC, 0.1) + A(316, yM, 350, yM);
-    s += bx(296, yB, 110, "softplus", "currentColor", 0.06, "Δ = softplus(Δ + b)");
+    s += bx(172, yM, 74, "Conv1d", ACC, 0.1, "causal, k = 4", "conv") + A(246, yM, 264, yM);
+    s += bx(266, yM, 50, "SiLU", ACC, 0.1, "", "conv") + A(316, yM, 350, yM);
+    s += bx(296, yB, 110, "softplus", "currentColor", 0.06, "Δ = softplus(Δ + b)", "dt");
     s += `<path d="M406,${yB} H446 V${yM + 27}" fill="none" stroke="currentColor" stroke-opacity="0.5" marker-end="url(#ah-m)"/>`;
-    s += R(352, yM - 26, 120, 52, NEG, 0.14, 8, 0.7) + T(412, yM - 7, "SSM (SSD scan)", { op: 0.95, size: 11.5, weight: 600 }) + T(412, yM + 8, "h ← e^{ΔA} h + Δ x Bᵀ", { op: 0.7, size: 10 }) + T(412, yM + 20, "y = h C + D x", { op: 0.7, size: 10 });
+    s += R(352, yM - 26, 120, 52, NEG, 0.14, 8, 0.7) + T(412, yM - 7, "SSM (SSD scan)", { op: 0.95, size: 11.5, weight: 600 }) + T(412, yM + 8, "h ← e^{ΔA} h + Δ x Bᵀ", { op: 0.7, size: 10 }) + T(412, yM + 20, "y = h C + D x", { op: 0.7, size: 10 }) + hit("ssm", 352, yM - 26, 120, 52);
     s += A(472, yM, 548, yM);
-    s += R(550, yM - 13, 26, 26, "currentColor", 0.05, 13, 0.6) + T(563, yM + 4, "×", { op: 0.9, size: 13 });
+    s += R(550, yM - 13, 26, 26, "currentColor", 0.05, 13, 0.6) + T(563, yM + 4, "×", { op: 0.9, size: 13 }) + hit("gate", 550, yM - 13, 26, 26);
     s += `<path d="M560,${yT} H563 V${yM - 14}" fill="none" stroke="currentColor" stroke-opacity="0.5" marker-end="url(#ah-m)"/>` + T(600, yT - 6, "SiLU(z)", { op: 0.6, size: 10 });
-    s += A(576, yM, 596, yM) + bx(598, yM, 76, "RMSNorm", C3, 0.12, "gated norm") + A(674, yM, 690, yM);
-    s += bx(692, yM, 70, "Linear", "currentColor", 0.06, "out_proj") + A(762, yM, W - 4, yM);
+    s += A(576, yM, 596, yM) + bx(598, yM, 76, "RMSNorm", C3, 0.12, "gated norm", "gate") + A(674, yM, 690, yM);
+    s += bx(692, yM, 70, "Linear", "currentColor", 0.06, "out_proj", "out") + A(762, yM, W - 4, yM);
     s += T(462, yB + 4, "A < 0 and D: learned per head", { anchor: "start", op: 0.55, size: 10 });
     s += T(14, yB + 40, "one head: state h of size 64 × 64; 8 heads per layer at width 256 (expand 2)", { anchor: "start", op: 0.5, size: 10 });
     svg.setAttribute("viewBox", `0 0 ${W} 250`);
     svg.setAttribute("preserveAspectRatio", "xMinYMin meet");
     svg.innerHTML = s;
+    const info = $("mambaInfo");
+    if (info) info.innerHTML = MAMBA_PARTS[mambaSel];
   }
+  let mambaSel = "ssm";
+  const MAMBA_PARTS = {
+    in: "<b>in_proj</b>, one linear map from the byte's 256-dimensional vector to 1,160 numbers, split five ways: the gate <i>z</i> (512), the input <i>x</i> (512, eight heads of 64), the write vector <i>B</i> (64) and read vector <i>C</i> (64), shared by all heads, and one raw step size per head (8). Every quantity that decides what the layer remembers is computed from the current byte; this is what makes the scan <em>selective</em>.",
+    conv: "<b>Conv1d + SiLU</b>, a causal depthwise convolution of width 4 over <i>x</i>, <i>B</i> and <i>C</i>: each channel mixes the current byte with the three before it. It gives the scan a little local context (enough to see a short n-gram) before anything is written to the state.",
+    dt: "<b>Step size Δ</b>, one positive number per head and byte, softplus of the projection plus a learned bias. It plays two roles: the state decays by <i>e</i><sup>ΔA</sup> (A &lt; 0), and the new input is written with weight Δ. A large Δ means ‘forget and overwrite’, a small one ‘keep the state and barely note this byte’. Figure 4 shows its effect.",
+    ssm: "<b>The selective scan.</b> Each head keeps a 64 × 64 state <i>h</i>. At every byte it decays, <i>h</i> ← <i>e</i><sup>ΔA</sup><i>h</i>, receives the outer product of the input with <i>B</i>, and is read with <i>C</i>: <i>y</i> = <i>hC</i> + <i>Dx</i>. The cost per byte is fixed, whatever the sequence length, unlike attention. SSD computes the same thing in chunks with matrix products (Figure 4).",
+    gate: "<b>Gate and norm.</b> The scan's output is multiplied element-wise by SiLU(<i>z</i>), so the current byte can switch channels of the output on or off, then normalised by RMSNorm. The gate is the Mamba counterpart of the gating in SwiGLU.",
+    out: "<b>out_proj</b>, a linear map from 512 back to the 256-dimensional residual stream. The layer is used as <i>x</i> + Mamba2(RMSNorm(<i>x</i>)), with no MLP after it.",
+  };
   watch($("mambaDiagram"), drawMamba);
+  $("mambaDiagram").addEventListener("click", (e) => {
+    const k = e.target.dataset && e.target.dataset.part;
+    if (!k) return;
+    mambaSel = k;
+    drawMamba();
+  });
 
   // ---------- Figure 4: SSD, the matrix view ----------
   function drawSSD() {
     const svg = $("ssdDiagram"), w = svg.clientWidth;
     if (!w) return;
-    const narrow = w < 660, N = 16, Q = 4;
+    const narrow = w < 660, N = 16, Q = ssd.Q;
     const side = narrow ? Math.min(w - 40, 260) : Math.min(260, (w - 120) / 2);
     fit(svg, narrow ? side * 2 + 150 : side + 90);
     const g = side / N;
     let s = "";
     // left: the semiseparable matrix, chunked
     const ox = narrow ? (w - side) / 2 : 30, oy = 40;
-    s += T(ox + side / 2, 20, "y = M x, with M lower triangular (16 positions, chunks of 4)", { op: 0.75, size: 11 });
+    s += T(ox + side / 2, 20, `y = M x, with M lower triangular (16 positions, chunks of ${Q})`, { op: 0.75, size: 11 });
     for (let t = 0; t < N; t++)
       for (let u = 0; u <= t; u++) {
         const diag = Math.floor(t / Q) === Math.floor(u / Q);
@@ -210,7 +248,7 @@
     s += T(ox, oy + side + 34, "■", { anchor: "start", fill: NEG, op: 0.5, size: 12 }) + T(ox + 14, oy + side + 34, "between chunks: through the state (rank ≤ state size)", { anchor: "start", size: 10.5, op: 0.7 });
     // right: decay mask exp(sum a) on a few bytes, with large steps at spaces (toy values)
     const text = "the cat sat on a ", n = text.length;
-    const dt = [...text].map((c) => (c === " " ? 2.2 : 0.12));
+    const dt = [...text].map((c) => (c === " " ? ssd.space : 0.12));
     const g2 = side / n, ox2 = narrow ? (w - side) / 2 : ox + side + 70, oy2 = narrow ? oy + side + 80 : oy;
     s += T(ox2 + side / 2, oy2 - 20, "decay e^{Σa} with a large step Δ at each space", { op: 0.75, size: 11 });
     for (let t = 0; t < n; t++) {
@@ -226,5 +264,17 @@
     s += T(ox2 + side / 2, oy2 + side + 30, "row t: how much of byte s survives in the state at t", { size: 10.5, op: 0.6 });
     svg.innerHTML = s;
   }
+  const ssd = { Q: 4, space: 2.2 };
   watch($("ssdDiagram"), drawSSD);
+  const qBtns = [...document.querySelectorAll("#ssdQ button")];
+  qBtns.forEach((bt) => bt.addEventListener("click", () => {
+    ssd.Q = +bt.dataset.q;
+    qBtns.forEach((x) => x.setAttribute("aria-pressed", String(x === bt)));
+    drawSSD();
+  }));
+  if ($("ssdDt")) {
+    const upd = () => { ssd.space = +$("ssdDt").value; $("ssdDtOut").textContent = ssd.space.toFixed(1); drawSSD(); };
+    $("ssdDt").addEventListener("input", upd);
+    upd();
+  }
 }

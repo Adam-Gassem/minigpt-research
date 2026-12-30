@@ -121,6 +121,11 @@
     <span class="m">$W_k$</span> at the identity: at initialisation the router compares raw encoder states.</p>
   <figure class="wide" id="fig-dc">
     <div class="panel">
+      <div class="ctl gdctl">
+        <label class="range">p of <span id="dcByte"></span>
+          <input type="range" id="dcSlider" min="0" max="1" step="0.01" value="0.55" aria-label="Boundary probability of the selected byte">
+          <output id="dcOut"></output></label>
+      </div>
       <svg id="dcDiagram" class="chart tall" role="img" aria-label="The four steps of dynamic chunking"></svg>
     </div>
     <figcaption><b>Figure 2.</b> Dynamic chunking in four steps, on a toy example (the numbers are made up; colours
@@ -128,7 +133,9 @@
       input. ③ After the main network, each chunk's output is blended with the previous chunk's in proportion to
       how unsure its boundary was: the "c" of "cat" starts a chunk with p = 0.55, so almost half of its vector is
       "big"'s. ④ Every byte receives its chunk's vector, multiplied by a factor that is 1 in the forward pass but
-      carries the router's confidence c_t in the backward pass.</figcaption>
+      carries the router's confidence c_t in the backward pass. Click a byte in ① and drag its probability: past 0.5
+      it starts a chunk, and the closer it stays to 0.5, the more of the previous chunk it inherits in ③ and the
+      lower its confidence in ④.</figcaption>
   </figure>
   <p>The vectors at boundaries are gathered into a shorter sequence. Each sequence in a batch has a different
     number of chunks, so we pad the chunk sequences to a common length after the last real chunk; with causal
@@ -183,10 +190,12 @@
     position, the past is compressed into a fixed-size state, which is exactly what building a chunk
     representation needs.</p>
   <figure class="wide" id="fig-mamba">
-    <div class="panel" style="overflow-x:auto">
-      <svg id="mambaDiagram" class="chart" role="img" aria-label="A Mamba-2 layer"></svg>
+    <div class="panel">
+      <div style="overflow-x:auto"><svg id="mambaDiagram" class="chart" role="img" aria-label="A Mamba-2 layer"></svg></div>
+      <p class="partinfo" id="mambaInfo"></p>
     </div>
-    <figcaption><b>Figure 3.</b> One Mamba-2 layer, as we implemented it (after Figure 6 of Dao &amp; Gu 2024). A
+    <figcaption><b>Figure 3.</b> One Mamba-2 layer, as we implemented it (after Figure 6 of Dao &amp; Gu 2024); click a component
+      for what it does and its size in our encoder. A
       single projection produces the gate z, the input x with the write and read vectors B and C, and the step
       size Δ. A short causal convolution mixes neighbouring bytes, the selective scan carries information along
       the sequence, and the output is gated by z, normalised and projected back. In the H-Net's encoder and
@@ -201,6 +210,15 @@
     Figure 4 shows the two parts as blocks of one matrix.</p>
   <figure class="wide" id="fig-ssd">
     <div class="panel">
+      <div class="ctl chips tight" id="ssdQ">
+        <span class="lbl">chunk size</span>
+        <button type="button" data-q="2" aria-pressed="false">2</button>
+        <button type="button" data-q="4" aria-pressed="true">4</button>
+        <button type="button" data-q="8" aria-pressed="false">8</button>
+        <label class="range">step Δ at spaces
+          <input type="range" id="ssdDt" min="0" max="4" step="0.1" value="2.2" aria-label="Step size at spaces">
+          <output id="ssdDtOut"></output></label>
+      </div>
       <svg id="ssdDiagram" class="chart tall" role="img" aria-label="The SSD algorithm as a block matrix, and a decay mask"></svg>
     </div>
     <figcaption><b>Figure 4.</b> Left: a Mamba-2 layer computes <span class="m">$y = Mx$</span> with a lower-triangular
@@ -209,7 +227,8 @@
       factors through the state (its rank is at most the state size), so it is computed by passing one state from
       chunk to chunk. Right: the decay factor alone, on a few bytes, with an illustrative step size that is large
       at spaces: a space nearly erases the state, so each word starts fresh. This is the kind of selective
-      forgetting a byte encoder can learn.</figcaption>
+      forgetting a byte encoder can learn. Change the chunk size to see which blocks are computed directly, and the step at spaces
+      to see words share or stop sharing memory.</figcaption>
   </figure>
   <p>Everything is a matrix multiplication, so a few dozen lines of PyTorch run without a custom CUDA kernel. Our
     tests check the chunked version against the step-by-step recurrence for several chunk sizes. Each layer also

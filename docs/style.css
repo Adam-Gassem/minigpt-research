@@ -408,3 +408,4 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .routelegend { margin-top: 12px; font: 12px var(--mono); display: flex; flex-wrap: wrap; gap: 4px; }
 .pgstatus { margin: 10px 0 4px; font: 14px var(--sans); color: var(--mute); min-height: 1.4em; }
 #pgBase label { display: inline-flex; align-items: center; gap: 6px; }
+.partinfo { margin: 12px 0 0; font: 15px/1.55 var(--sans); min-height: 4.6em; }
