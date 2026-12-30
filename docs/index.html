@@ -190,7 +190,10 @@
 
   <h2 id="training">Training</h2>
   <p>For one prediction with logits <span class="m">$z$</span> and true next character <span class="m">$y$</span>,
-    the gradient of the cross-entropy with respect to the logits has a simple form:</p>
+    the loss is <span class="m">$\mathcal{L} = -\log p_y = -z_y + \log \sum_k e^{z_k}$</span>. Differentiating
+    each term, the first gives <span class="m">$-1$</span> for <span class="m">$j = y$</span> and 0 otherwise, and the
+    second gives <span class="m">$e^{z_j} / \sum_k e^{z_k} = p_j$</span>. Together, with
+    <span class="m">$e_y$</span> the vector with a 1 at position <span class="m">$y$</span>:</p>
   <div class="eq">$$\frac{\partial \mathcal{L}}{\partial z} = p - e_y$$</div>
   <p>Every step lowers the score of the characters the model over-predicted and raises the score of the one that
     actually came next. Only the rows of characters that appear in the batch get a gradient. We use AdamW, which
@@ -211,8 +214,19 @@
     each character <span class="m">$i$</span> in the training text, <span class="m">$C_{ij}$</span>, and normalise
     each row:</p>
   <div class="eq">$$\hat p(j \mid i) = \frac{C_{ij}}{\sum_k C_{ik}}$$</div>
-  <p>This maximises the training likelihood, and it is also where the gradient above vanishes: when every row's
-    softmax equals the observed frequencies, <span class="m">$p - e_y$</span> averages to zero. So if the training
+  <p>Why this is the best possible table follows from one identity. Fix a current character
+    <span class="m">$i$</span> and write <span class="m">$\hat p$</span> for its row of counts and
+    <span class="m">$q$</span> for the model's row. The average loss over the positions where
+    <span class="m">$i$</span> occurs is the cross-entropy between the two, which splits into two parts:</p>
+  <div class="eq">$$-\sum_j \hat p_j \log q_j \;=\; \underbrace{-\sum_j \hat p_j \log \hat p_j}_{H(\hat p)}
+    \;+\; \underbrace{\sum_j \hat p_j \log \frac{\hat p_j}{q_j}}_{\mathrm{KL}(\hat p \,\|\, q)}$$</div>
+  <p>The entropy <span class="m">$H(\hat p)$</span> does not depend on the model: it is how unpredictable the next
+    character genuinely is after <span class="m">$i$</span>, and no bigram model can go below it. The KL divergence is
+    never negative and is zero only when <span class="m">$q = \hat p$</span>, so the loss is minimised exactly by the
+    counts, and the gap of any other model is its KL divergence from them. The same decomposition, loss = irreducible
+    entropy + divergence from the truth, holds for every model in this series; only the family of models changes.</p>
+  <p>The counts are also where the gradient above vanishes: when every row's softmax equals the observed
+    frequencies, <span class="m">$p - e_y$</span> averages to zero. So if the training
     loop is right, gradient descent should arrive at the counts without ever being told about them.</p>
   <p>It does. On the training split, the counting solution scores <span data-k="countTrain">2.452</span> nats and the
     trained model <span data-k="learnedTrain">2.456</span>. On validation, the counts (with one added to every pair,

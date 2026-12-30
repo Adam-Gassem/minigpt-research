@@ -129,7 +129,7 @@
     checks this against a direct computation.</p>
   <p>On a pure ASCII text such as Tiny Shakespeare, a character is a byte and bits per byte is just the loss divided by
     <span class="m">$\ln 2$</span>. Here it is the only number in this project that can compare models with different
-    tokenizers, including the byte-level models planned for later.</p>
+    tokenizers, including the byte-level H-Net of Part 8.</p>
 
   <h2 id="loader">Feeding the model</h2>
   <p>Training reads windows of <span class="m">$T + 1 = 1{,}025$</span> tokens: the first 1,024 are the input and the
@@ -304,10 +304,25 @@
     rate. Even at the right point, a large rate keeps the weights bouncing around the bottom of the bowl, and the loss
     settles above the minimum by an amount that grows with <span class="m">$\eta$</span>. That is the case for a
     schedule: a large rate early to move far, a small rate late to settle.</p>
-  <p>Adam divides each coordinate's update by a running estimate of its gradient's size, so the update of every weight
-    is about <span class="m">$\eta$</span> in magnitude whatever the scale of its gradient. That removes the dependence
-    on the raw curvature of each coordinate, but not the need to choose <span class="m">$\eta$</span>: it is now the
-    typical size of every weight change, and a 50M-parameter network has a narrow band where that size is right.</p>
+  <p>Adam divides each coordinate's update by a running estimate of its gradient's size. With gradient
+    <span class="m">$g_t$</span> at step <span class="m">$t$</span>, AdamW keeps two moving averages per weight and
+    updates it as</p>
+  <div class="eq">$$m_t = \beta_1 m_{t-1} + (1-\beta_1)\,g_t, \qquad v_t = \beta_2 v_{t-1} + (1-\beta_2)\,g_t^2,$$
+    $$w_t = w_{t-1} - \eta_t\Big(\frac{\hat m_t}{\sqrt{\hat v_t} + \epsilon} + \lambda\, w_{t-1}\Big),
+    \qquad \hat m_t = \frac{m_t}{1-\beta_1^t},\;\; \hat v_t = \frac{v_t}{1-\beta_2^t}.$$</div>
+  <p>The first average, <span class="m">$m$</span>, is momentum: it smooths the noisy gradients over about
+    <span class="m">$1/(1-\beta_1) = 10$</span> steps. The second, <span class="m">$v$</span>, tracks each weight's
+    typical squared gradient over about <span class="m">$1/(1-\beta_2) = 20$</span> steps with our
+    <span class="m">$\beta_2 = 0.95$</span>; language models use 0.95 rather than the default 0.999 because a
+    shorter memory reacts faster when a weight's gradients suddenly grow, which otherwise produces oversized updates
+    and loss spikes. Both averages start at zero, and the hats correct the resulting bias towards zero in the first
+    steps. The decay term <span class="m">$\lambda w$</span> is applied outside the normalisation, the "decoupled"
+    weight decay that distinguishes AdamW from Adam with an L2 penalty (Loshchilov and Hutter, 2019): with a penalty
+    inside the gradient, Adam's normalisation would shrink the decay of exactly the weights with large gradients.</p>
+  <p>Because of the division, the update of every weight is about <span class="m">$\eta$</span> in magnitude
+    whatever the scale of its gradient. That removes the dependence on the raw curvature of each coordinate, but not
+    the need to choose <span class="m">$\eta$</span>: it is now the typical size of every weight change, and a
+    50M-parameter network has a narrow band where that size is right.</p>
 
   <h2 id="schedule">Warmup and decay</h2>
   <p><b>Warmup.</b> At the first steps Adam's estimate of each gradient's size comes from one or two batches and is
@@ -408,7 +423,8 @@
       tokenizer, so only the shapes carry over to our setup, not the values.</figcaption>
   </figure>
 
-  <p>For our budget of <span data-k="ourC">9.3 × 10¹⁶</span> FLOPs, the published fit puts the optimum at
+  <p>For our budget of <span data-k="ourC">9.3 × 10¹⁶</span> FLOPs (Chinchilla's
+    <span class="m">$6ND$</span>, which leaves out attention and so is a little below our own count above), the published fit puts the optimum at
     <span data-k="hoffN">…</span> parameters trained on <span data-k="hoffD">…</span> tokens, and the replication at
     <span data-k="epochN">…</span> on <span data-k="epochD">…</span>. Our 51.5M-parameter model sees
     <span data-k="tpp">5.8</span> tokens per parameter, so for this budget it is somewhat larger, and trained on fewer
@@ -558,9 +574,9 @@
     still moves by hundredths of a bit between rows.</p>
 
   <h2 id="limits">Limits</h2>
-  <p>All runs use one seed. On Tiny Shakespeare two seeds of the same model agreed within 0.007 nats, and Kaplan et al.
-    report run-to-run differences of up to 0.05 in loss for small models, so differences of that size between rows
-    must be read with care. The token budget is fixed at 300M tokens, below the compute-optimal ratio; techniques whose
+  <p>All runs use one seed. On Tiny Shakespeare two seeds of the same model agreed within 0.007 nats; we have not
+    measured the seed-to-seed spread at this scale, so differences of about 0.01 bits per byte between rows must be
+    read with care. The token budget is fixed at 300M tokens, below the compute-optimal ratio; techniques whose
     benefit grows with training length can be undervalued. The learning rate is chosen on shortened runs and corrected
     with a published horizon law rather than measured at full length. The scaling-law constants on this page come from
     other people's data and tokenizers, and only their shapes, not their loss values, apply here.</p>
@@ -595,6 +611,8 @@ uv run python -m minigpt.hellaswag runs/fineweb-{gpt2,rope,rmsnorm,swiglu}-s0</c
 
   <h2 class="refh">References</h2>
   <ol class="refs">
+    <li>D. Kingma and J. Ba. <a href="https://arxiv.org/abs/1412.6980">Adam: a method for stochastic optimization</a>, 2014.</li>
+    <li>I. Loshchilov and F. Hutter. <a href="https://arxiv.org/abs/1711.05101">Decoupled weight decay regularization</a>, ICLR 2019.</li>
     <li>R. Zellers et al. <a href="https://arxiv.org/abs/1905.07830">HellaSwag: can a machine really finish your sentence?</a>, 2019.</li>
     <li>G. Penedo et al. <a href="https://arxiv.org/abs/2406.17557">The FineWeb datasets: decanting the web for the finest text data at scale</a>, 2024.</li>
     <li>R. Sennrich, B. Haddow and A. Birch. <a href="https://arxiv.org/abs/1508.07909">Neural machine translation of rare words with subword units</a>, 2016.</li>

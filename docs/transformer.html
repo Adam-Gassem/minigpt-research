@@ -318,7 +318,9 @@
       read what every head of block <span class="m">$\ell$</span> wrote.</li>
     <li><b>All positions are computed at once.</b> In training, the 256 positions of a window go through each layer
       together, which the causal mask makes valid. Generation still needs one run of the model per new character,
-      because each step needs the character sampled at the step before.</li>
+      because each step needs the character sampled at the step before. Production systems keep the keys and values
+      of past positions in memory (the KV cache), so each step computes only the new position; our sampler simply
+      reruns the last 256 characters, which is fast enough at this size.</li>
   </ul>
   <p>Some later models (GPT-J, PaLM) also run the attention and MLP of a block in parallel from the same input,
     <span class="m">$x + \operatorname{Attn}(\operatorname{LN}(x)) + \operatorname{MLP}(\operatorname{LN}(x))$</span>, to
@@ -422,7 +424,8 @@
     problem at the start. At initialisation the blocks without skips received <em>larger</em> gradients than with them.
     But once the positions have collapsed, blocks 1 to 5 receive no gradient at all, and the model cannot leave that
     state. At six blocks, then, residual connections matter mainly because they keep information; the gradient
-    argument becomes decisive in much deeper networks.</p>
+    argument becomes decisive in much deeper networks. Part 4 returns to it, writing the gradient as a sum over
+    paths through the blocks.</p>
 
   <h3>The stream grows with depth</h3>
   <p>Because every sublayer adds to it and nothing subtracts, the stream gets larger as it goes up.</p>
@@ -487,8 +490,10 @@
     <span class="m">$\sqrt{384} \times 0.02 \approx$</span> <span data-k="logitStd">0.392</span>. For small random
     logits with standard deviation <span class="m">$s$</span>, the expected cross-entropy is about
     <span class="m">$\ln V + s^2/2$</span> = <span data-k="initPred">4.251</span>. The loss we measured before the first
-    step was <span data-k="initObs">4.248</span>: slightly above the bigram's <span class="m">$\ln 65 = 4.174$</span>,
-    for a reason we can account for.</p>
+    step was <span data-k="initObs">4.248</span>, as predicted. It sits slightly above
+    <span class="m">$\ln 65 = 4.174$</span>, the loss of a uniform guess over 65 characters, because small random
+    logits are never exactly equal and on average cost the <span class="m">$s^2/2$</span> term over a uniform
+    guess.</p>
 
   <h2 id="training">Training</h2>
   <p>The training loop is the one from Part 1, with the changes a deeper model needs: a learning rate that warms up
