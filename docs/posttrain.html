@@ -178,6 +178,38 @@
     nothing. The best simple choice of <span class="m">$b$</span> is close to the expected reward
     <span class="m">$\mathbb{E}_y[r]$</span>, which is unknown. How to estimate it is the main difference between PPO
     and GRPO.</p>
+  <p>Figure 2 lets you run this by hand on a toy policy. For a softmax over answers, the gradient of
+    <span class="m">$\log \pi(y)$</span> with respect to the logits is <span class="m">$e_y - \pi$</span>, the same
+    form as the cross-entropy gradient of Part 1 with the sign flipped: it raises the sampled answer and lowers every
+    answer in proportion to its probability. Each sample's push is scaled by its advantage, and the update is the
+    average over the group.</p>
+  <figure class="wide" id="fig-pg">
+    <div class="panel">
+      <div class="ctl tight">
+        <button type="button" id="pgSample">Sample 8 answers</button>
+        <button type="button" id="pgStep">Apply the update</button>
+        <button type="button" id="pgAuto">Run 20 updates</button>
+        <button type="button" id="pgReset">Reset</button>
+      </div>
+      <div class="ctl chips tight" id="pgBase">
+        <span class="lbl">baseline</span>
+        <button type="button" data-v="none" aria-pressed="false">none (REINFORCE)</button>
+        <button type="button" data-v="mean" aria-pressed="true">group mean</button>
+        <button type="button" data-v="std" aria-pressed="false">mean, ÷ std (GRPO)</button>
+        <label class="lbl"><input type="checkbox" id="pgShift"> add 1 to every reward</label>
+      </div>
+      <p class="pgstatus" id="pgStatus"></p>
+      <svg id="pgChart" class="chart tall" role="img" aria-label="Interactive policy-gradient example on a toy policy"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> A policy gradient by hand, on toy numbers. The policy is a softmax over six answers
+      to 47 + 38; the right one, 85, starts at 22%, behind 75 (the carry forgotten) at 34%. Sampling draws 8
+      answers; each gets reward 1 if right and 0 if wrong, and an advantage from the chosen baseline. The arrows show
+      how the averaged update <span class="m">$\Delta z = \frac{\eta}{G}\sum_i A_i\,(e_{y_i} - \pi)$</span>
+      (learning rate 1) would move each probability. Things to try: a group with no right answer teaches nothing
+      with a baseline; with <em>add 1 to every reward</em> and no baseline, every sampled answer is pushed up,
+      including the wrong ones, and progress becomes erratic, while with the group mean the shift cancels
+      exactly.</figcaption>
+  </figure>
 
   <h2 id="ppo">PPO</h2>
   <p>PPO (Schulman et al. 2017), the algorithm of classic RLHF, adds two things. A <b>value network</b>
@@ -190,10 +222,19 @@
   <div class="eq">$$\mathcal{L}^{\text{clip}} = \mathbb{E}_t\Big[\min\big(\rho_t A_t,\; \mathrm{clip}(\rho_t, 1 - \epsilon, 1 + \epsilon)\, A_t\big)\Big].$$</div>
   <figure class="wide" id="fig-clip">
     <div class="panel">
+      <div class="ctl gdctl">
+        <label class="range">ratio ρ
+          <input type="range" id="clipRho" min="0.02" max="1.98" step="0.01" value="1.3" aria-label="Probability ratio">
+          <output id="clipRhoOut"></output></label>
+        <label class="range">ε
+          <input type="range" id="clipEps" min="0.05" max="0.5" step="0.01" value="0.2" aria-label="Clip range epsilon">
+          <output id="clipEpsOut"></output></label>
+      </div>
       <svg id="clipChart" class="chart" role="img" aria-label="PPO clipped objective as a function of the probability ratio"></svg>
     </div>
-    <figcaption><b>Figure 2.</b> The clipped objective for one token, as a function of how much more likely the
-      current policy makes it than the sampling policy, with <span class="m">$\epsilon = 0.2$</span>. For a good
+    <figcaption><b>Figure 3.</b> The clipped objective for one token, as a function of how much more likely the
+      current policy makes it than the sampling policy (drag ρ), for a clip range <span class="m">$\epsilon$</span>
+      (0.2 by default, shaded). For a good
       token (<span class="m">$A &gt; 0$</span>, first panel) the objective stops rewarding increases beyond
       <span class="m">$1 + \epsilon$</span>; for a bad one (second panel) it stops rewarding decreases below
       <span class="m">$1 - \epsilon$</span>. Where the line is flat the gradient is zero, so no single batch can move a
@@ -222,6 +263,26 @@
   <div class="eq">$$\pi^*(y \mid x) = \frac{1}{Z(x)}\, \pi_{\text{ref}}(y \mid x)\, \exp\!\big(r(x, y) / \beta\big),$$</div>
   <p>where <span class="m">$Z(x)$</span> normalises. The optimum cannot be sampled directly, because
     <span class="m">$Z(x)$</span> sums over every possible response. DPO and GRPO are two ways around this.</p>
+  <p>The coefficient <span class="m">$\beta$</span> sets the exchange rate between reward and distance. Each answer's
+    probability is multiplied by <span class="m">$e^{r/\beta}$</span>, so with a 0/1 reward a right answer gains a
+    factor <span class="m">$e^{1/\beta}$</span> over a wrong one: at <span class="m">$\beta = 1$</span> that is 2.7,
+    at <span class="m">$\beta = 0.1$</span> it is 22,000. Wrong answers keep their relative order from the
+    reference. Figure 4 shows this on the toy policy of Figure 2.</p>
+  <figure class="wide" id="fig-beta">
+    <div class="panel">
+      <div class="ctl gdctl">
+        <label class="range">β
+          <input type="range" id="betaSlider" min="-2" max="1" step="0.01" value="0" aria-label="KL coefficient beta, log scale">
+          <output id="betaOut"></output></label>
+      </div>
+      <svg id="betaChart" class="chart" role="img" aria-label="Optimal KL-regularised policy as beta varies"></svg>
+    </div>
+    <figcaption><b>Figure 4.</b> The optimum <span class="m">$\pi^* \propto \pi_{\text{ref}}\,e^{r/\beta}$</span>
+      for the toy policy of Figure 2, with reward 1 for the right answer (toy numbers). Small
+      <span class="m">$\beta$</span>: almost all probability on the right answer, at a KL of up to
+      <span class="m">$\ln(1/0.22) = 1.5$</span> nats from the reference. Large <span class="m">$\beta$</span>: the
+      reference, nearly unchanged. In between, the wrong answers shrink together and keep their ratios.</figcaption>
+  </figure>
 
   <h2 id="dpo">Direct preference optimisation</h2>
   <p>Take logarithms and solve the optimum for the reward:</p>
@@ -256,12 +317,12 @@
   <p>Every token of answer <span class="m">$i$</span> gets advantage <span class="m">$A_i$</span>. With a 0/1 reward the
     effect is simple: in a group where some answers are right and some wrong, the right ones are pushed up and the
     wrong ones down; a group that is all right or all wrong has zero advantage and teaches nothing, so learning comes
-    from the problems the model sometimes solves. Figure 3 shows a real group.</p>
+    from the problems the model sometimes solves. Figure 5 shows a real group.</p>
   <figure class="wide" id="fig-group">
     <div class="panel">
       <svg id="groupDiagram" class="chart tall" role="img" aria-label="A real GRPO group: eight answers, rewards and advantages"></svg>
     </div>
-    <figcaption><b>Figure 3.</b> One GRPO group from our experiment: eight answers sampled at temperature 1 by the
+    <figcaption><b>Figure 5.</b> One GRPO group from our experiment: eight answers sampled at temperature 1 by the
       short SFT model for a held-out problem, the reward of each, and the advantage it would receive. Three of eight
       are right, so the mean reward is 0.375: each right answer is pushed up with weight +1.21, each wrong one down
       with −0.72. The weights sum to zero, so the group only moves probability from its wrong answers to its right
@@ -302,7 +363,7 @@
     <div class="panel">
       <svg id="accChart" class="chart tall" role="img" aria-label="Held-out accuracy during post-training"></svg>
     </div>
-    <figcaption><b>Figure 4.</b> Held-out greedy accuracy (solid) and sampled accuracy at temperature 1 (dashed) during
+    <figcaption><b>Figure 6.</b> Held-out greedy accuracy (solid) and sampled accuracy at temperature 1 (dashed) during
       training, for the runs that start from the short SFT model. Step 0 is the short SFT model.</figcaption>
   </figure>
   <p>The three methods split cleanly. <b>More SFT</b> wins when labels are plentiful: 64,000 more correct answers
@@ -317,13 +378,13 @@
     <div class="panel">
       <svg id="shiftChart" class="chart" role="img" aria-label="Log-probability shift of chosen and rejected answers under DPO"></svg>
     </div>
-    <figcaption><b>Figure 5.</b> How far training moved the log-probability of the preferred (solid) and rejected
+    <figcaption><b>Figure 7.</b> How far training moved the log-probability of the preferred (solid) and rejected
       (dashed) answers of each training pair, relative to the starting model, averaged over the batch. DPO only
       needs the gap between them to grow.</figcaption>
   </figure>
   <p>The DPO loss depends on the difference of the two log-ratios, never on either one alone, so it is satisfied
     just as well by pushing both answers down, as long as the rejected one falls faster. That is what happens
-    (Figure 5): at 3e-5 the preferred answers lose 2.8 nats and the rejected ones 4.1. The probability they lose has
+    (Figure 7): at 3e-5 the preferred answers lose 2.8 nats and the rejected ones 4.1. The probability they lose has
     to go somewhere, and on held-out problems it goes to wrong answers. Our pairs make this worse than usual: a
     correct and an incorrect sum usually differ in a single digit, so the two answers share most of their tokens,
     and the gradient that pushes the rejected one down also pushes the preferred one down. This failure is known
@@ -333,12 +394,12 @@
     probability (+0.34 nats at 3e-5), the rejected ones still fall, and accuracy rises a little instead of falling:
     76.4% to 78.8%. That is a far smaller gain than GRPO's. DPO learns from a fixed set of pairs drawn from the
     starting model, while GRPO samples fresh answers from the current model at every step.</p>
-  <p>Figure 6 follows one held-out pair through training, token by token.</p>
+  <p>Figure 8 follows one held-out pair through training, token by token.</p>
   <figure class="wide" id="fig-pair">
     <div class="panel">
       <svg id="pairChart" class="chart tall" role="img" aria-label="Per-token log-probabilities of a preferred and a rejected answer before and after DPO"></svg>
     </div>
-    <figcaption><b>Figure 6.</b> A preferred and a rejected answer to a held-out problem, sampled from the short SFT
+    <figcaption><b>Figure 8.</b> A preferred and a rejected answer to a held-out problem, sampled from the short SFT
       model, and the log-probability each model gives every token (taller bars are less likely; the total is
       on the right). The answers differ only in the middle digit. Plain DPO widens the gap between the two answers a
       little, but makes <em>both</em> about 2.6 nats less likely: even the first digit, which the two answers share
@@ -360,20 +421,20 @@
     <div class="panel">
       <svg id="grpoChart" class="chart" role="img" aria-label="GRPO training reward and KL"></svg>
     </div>
-    <figcaption><b>Figure 7.</b> GRPO training: mean reward of the sampled answers (fraction correct, left axis) and
+    <figcaption><b>Figure 9.</b> GRPO training: mean reward of the sampled answers (fraction correct, left axis) and
       the KL divergence to the starting model per token (right axis), for each learning rate.</figcaption>
   </figure>
   <p>GRPO's reward climbs from 41% to about 65% at the larger learning rate, while the KL to the starting model
-    stays below 0.1 nats per token (Figure 7). The biggest change is in sampled accuracy, which almost doubles
+    stays below 0.1 nats per token (Figure 9). The biggest change is in sampled accuracy, which almost doubles
     (37.6% to 68.2%) while greedy accuracy rises by 12 points: much of what RL does here is make the model's
     distribution sharper, concentrating probability on the answer it already ranked first, rather than teaching it
-    new sums. That matches what has been reported for RL on larger models (Yue et al. 2025). Figure 8 shows it on
-    the problem of Figure 3.</p>
+    new sums. That matches what has been reported for RL on larger models (Yue et al. 2025). Figure 10 shows it on
+    the problem of Figure 5.</p>
   <figure class="wide" id="fig-dist">
     <div class="panel">
       <svg id="distChart" class="chart" role="img" aria-label="Distribution of sampled answers before and after GRPO"></svg>
     </div>
-    <figcaption><b>Figure 8.</b> 400 answers sampled at temperature 1 for 857 + 037, before and after GRPO. The
+    <figcaption><b>Figure 10.</b> 400 answers sampled at temperature 1 for 857 + 037, before and after GRPO. The
       correct answer, 894, was already the most frequent; GRPO roughly doubles its share and takes probability from
       the near misses. The set of answers it considers barely changes.</figcaption>
   </figure>

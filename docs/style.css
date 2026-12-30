@@ -406,3 +406,5 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .rt { display: inline-block; border: 1px solid; border-radius: 4px; padding: 0 3px; margin: 0 1px; line-height: 1.6; white-space: pre; }
 .rt sub { font-size: 9px; opacity: .65; margin-left: 1px; }
 .routelegend { margin-top: 12px; font: 12px var(--mono); display: flex; flex-wrap: wrap; gap: 4px; }
+.pgstatus { margin: 10px 0 4px; font: 14px var(--sans); color: var(--mute); min-height: 1.4em; }
+#pgBase label { display: inline-flex; align-items: center; gap: 6px; }
