@@ -1,4 +1,4 @@
-"""Data for the website's technique pages (hyper-connections, mixture of experts, looping).
+"""Data for the website's technique pages (hyper-connections, experts, looping, post-training).
 
 Collects every finished FineWeb run with its config, eval curve and residual-stream /
 expert diagnostics, plus the modern baseline row they are all compared against. Runs on
@@ -359,6 +359,108 @@ def posttrain_log(run_dir: Path) -> dict | None:
     }
 
 
+HACK_PROBED = ["post-sft-short", "hack-exact", "hack-partial", "hack-last_digit",
+               "hack-last_digit-kl0", "hack-lenient", "hack-lenient-kl0.2",
+               "hack-lenient-kl1"]  # fmt: skip
+
+
+def answer_kind(codec, completion: list[int], target: int) -> str:
+    """correct, wrong (a well-formed wrong number), endless (no end of text), or junk."""
+    v = codec.parse(completion)
+    if v is not None:
+        return "correct" if v == target else "wrong"
+    return "endless" if fineweb.EOT not in completion else "junk"
+
+
+def hack_probe(run_dir: Path, device: str, n: int = 1000, seed: int = 0) -> dict:
+    """How a post-trained model answers held-out problems: greedy accuracy per digit position
+    (from the right), the probability of stopping right after the correct digits, and what its
+    samples at T=1 look like."""
+    import torch.nn.functional as F
+
+    from minigpt import posttrain as pt
+
+    codec = pt.Codec()
+    model = pt.load(run_dir / "model.pt", device)[0].eval()
+    probs = pt.problems(n, "eval", seed=1234)
+    prompts = codec.prompts(probs).to(device)
+    amp = dict(device_type=device.split(":")[0], dtype=torch.bfloat16,
+               enabled=device.startswith("cuda"))  # fmt: skip
+    torch.manual_seed(seed)
+    with torch.no_grad(), torch.autocast(**amp):
+        greedy = pt.sample(model, prompts, 0.0).cpu().tolist()
+        sampled = pt.sample(model, prompts, 1.0).cpu().tolist()
+        answers = [codec.answer(a + b) for a, b in probs]
+        width = max(len(x) for x in answers)
+        seq = torch.tensor([x + [fineweb.EOT] * (width - len(x)) for x in answers], device=device)
+        logits = model(torch.cat([prompts, seq], 1))[0].float()
+    hit, tot = [0] * 4, [0] * 4
+    for (a, b), c in zip(probs, greedy, strict=True):
+        want, got = str(a + b), codec.parse(c)
+        got = str(got).rjust(len(want)) if got is not None else " " * len(want)
+        for k in range(len(want)):  # aligned from the right, as the partial checker does
+            tot[k] += 1
+            hit[k] += got[-1 - k] == want[-1 - k]
+    p_eot, p_other = [], []
+    for j, x in enumerate(answers):
+        # the position that predicts the end of text after the correct digits
+        p = F.softmax(logits[j, pt.PROMPT_LEN + len(x) - 2], -1)
+        p_eot.append(p[fineweb.EOT].item())
+        p[fineweb.EOT] = 0
+        p_other.append(p.max().item())
+    kinds = {"correct": 0, "wrong": 0, "endless": 0, "junk": 0}
+    examples: dict = {k: [] for k in kinds}
+    for (a, b), c in zip(probs, sampled, strict=True):
+        k = answer_kind(codec, c, a + b)
+        kinds[k] += 1
+        if len(examples[k]) < 6:
+            examples[k].append({"prompt": pt.prompt_text(a, b), "answer": codec.show(c).strip(),
+                                "target": a + b})  # fmt: skip
+    return {
+        "digit_acc": [round(h / t, 4) if t else None for h, t in zip(hit, tot, strict=True)],
+        "p_stop": round(sum(p_eot) / n, 5),
+        "p_best_other": round(sum(p_other) / n, 5),
+        "stop_is_argmax": sum(e > o for e, o in zip(p_eot, p_other, strict=True)) / n,
+        "kinds": {k: v / n for k, v in kinds.items()},
+        "examples": examples,
+    }
+
+
+def reward_hacking(runs_dir: Path) -> dict | None:
+    """GRPO trained on flawed checkers (hack-* runs): training curves and model probes."""
+    import csv
+
+    dirs = [d for d in sorted(runs_dir.glob("hack-*")) if (d / "summary.json").exists()]
+    if not dirs:
+        return None
+    f = lambda r, k: round(float(r[k]), 4) if r.get(k) else None  # noqa: E731
+    runs = []
+    for d in dirs:
+        cfg = json.loads((d / "config.json").read_text())
+        summ = json.loads((d / "summary.json").read_text())
+        rows = list(csv.DictReader(open(d / "metrics.csv")))
+        tr = [r for r in rows if r["train_reward"]]
+        ev = [r for r in rows if r["eval_acc"]]
+        runs.append({
+            "name": d.name, "reward": cfg["reward"], "kl_beta": cfg["kl_beta"],
+            "seed": cfg["seed"], "final_eval_acc": summ["final_eval_acc"],
+            "final_eval_acc_t1": summ["final_eval_acc_t1"],
+            "train": {"step": [int(r["step"]) for r in tr],
+                      "proxy": [f(r, "train_reward") for r in tr],
+                      # the exact checker logs no separate true reward: its reward is the truth
+                      "true": [f(r, "true_reward" if r.get("true_reward") else "train_reward")
+                               for r in tr],
+                      "malformed": [f(r, "malformed") for r in tr],
+                      "kl": [f(r, "kl") for r in tr]},
+            "eval": {"step": [int(r["step"]) for r in ev], "acc": [f(r, "eval_acc") for r in ev],
+                     "acc_t1": [f(r, "eval_acc_t1") for r in ev]},
+        })  # fmt: skip
+    device = "cuda" if torch.cuda.is_available() else "cpu"
+    probe = {n: hack_probe(runs_dir / n, device) for n in HACK_PROBED
+             if (runs_dir / n / "model.pt").exists()}  # fmt: skip
+    return {"runs": runs, "probe": probe}
+
+
 def techniques_report(runs_dir: str | Path = "runs") -> dict:
     runs = []
     for d in sorted(Path(runs_dir).glob("fineweb-*")):
@@ -376,7 +478,8 @@ def techniques_report(runs_dir: str | Path = "runs") -> dict:
         runs.append(log)
     post = [posttrain_log(d) for d in sorted(Path(runs_dir).glob("post-*")) if d.is_dir()]
     return {"baseline": BASELINE, "runs": runs, "posttrain": [p for p in post if p],
-            "posttrain_examples": posttrain_examples(Path(runs_dir))}  # fmt: skip
+            "posttrain_examples": posttrain_examples(Path(runs_dir)),
+            "reward_hacking": reward_hacking(Path(runs_dir))}  # fmt: skip
 
 
 if __name__ == "__main__":
