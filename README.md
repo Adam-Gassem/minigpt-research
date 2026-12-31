@@ -3,7 +3,7 @@
 A GPT written from scratch in PyTorch, and a controlled study of recent architectural
 techniques at 30–100M parameters: hyper-connections and manifold-constrained
 hyper-connections, mixture of experts, looped transformers and a byte-level H-Net, plus
-post-training with SFT, DPO and GRPO. Every model is trained on the same FineWeb text and
+post-training with SFT, DPO and GRPO, and a study of reward hacking in GRPO. Every model is trained on the same FineWeb text and
 scored on the same validation set in **bits per byte**, so models with different
 tokenizers compare directly.
 
@@ -55,6 +55,14 @@ What we found:
 - **Post-training** on 3-digit addition: from a 76.4% SFT model, more SFT reaches 97.9%,
   GRPO 88.4% with no labels, and plain DPO on self-generated pairs *drops* to 44% or less
   (likelihood displacement); an NLL term on the chosen answer gives 78.8%.
+- **Reward hacking**: GRPO trained against a checker that passes unreadable answers finds
+  the hole in ~10 steps (both seeds): malformed samples go from under 20% to over 95% between
+  steps 20 and 30, and sampled accuracy falls to 1% while the reward reaches 0.99. A
+  checker that reads only the last digit makes that digit perfect while the others decay;
+  without the KL penalty they fall to chance (76% → 2% accuracy, against 89% for the same
+  run with the exact checker). KL β = 1 prevents the first hack; β = 0.2 only changes its
+  form. A partial-credit checker is not hacked. Greedy decoding hides the hack (62% vs 1%
+  sampled).
 - **H-Net** learns its target compression (5.9 bytes per chunk) within 250 steps, but
   trails BPE by 0.28 bits per byte at matched FLOPs, a gap that stays flat for the last two
   thirds of training. Its boundaries are not words: a byte inside a word is as likely to
@@ -76,6 +84,7 @@ bash scripts/lr_sweep.sh                               # the 100M-token learning
 uv run python -m minigpt.pretrain configs/hc/hc.toml   # any config in configs/
 uv run python -m minigpt.bytes_data                     # byte view of the shards, for H-Net
 bash scripts/posttrain.sh                              # SFT / DPO / GRPO, ~5 min
+bash scripts/reward_hacking.sh                         # GRPO with flawed checkers, ~6 min
 uv run python -m minigpt.hellaswag runs/fineweb-swiglu-s0
 bash scripts/figures.sh                                # regenerate docs/data/*.json
 uv run pytest                                          # 100+ tests, CPU, seconds
@@ -94,7 +103,7 @@ to also log to Weights & Biases, and `--set key=value` to override any config fi
 | `mamba.py`, `hnet.py` | Mamba-2 in plain PyTorch (chunked SSD scan) and the 1-stage H-Net |
 | `fineweb.py`, `bytes_data.py` | token shards, exact bytes per token, the byte-level view |
 | `pretrain.py` | the research harness: configs, training loop, evaluation, logging |
-| `posttrain.py` | SFT, DPO (with optional NLL term) and GRPO on 3-digit addition |
+| `posttrain.py` | SFT, DPO (with optional NLL term) and GRPO on 3-digit addition, with flawed checkers |
 | `*_report.py`, `export_site.py` | the data behind the website's figures |
 
 ## Limits

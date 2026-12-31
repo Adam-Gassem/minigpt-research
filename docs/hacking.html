@@ -1,0 +1,344 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Reward hacking: what RL learns from a flawed checker</title>
+<meta name="description" content="Part nine of building a GPT from scratch: GRPO on three-digit addition with deliberately flawed checkers, showing how and how fast a small model exploits them, what the KL penalty does about it, and why greedy evaluation hides it.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="top">
+  <div class="topin">
+    <a class="brand" href="index.html">minigpt</a>
+    <nav class="parts" aria-label="Articles">
+      <a href="index.html">Bigram</a>
+      <a href="transformer.html">Transformer</a>
+      <a href="pretraining.html">Scaling up</a>
+      <a href="hyper.html">Hyper-connections</a>
+      <a href="moe.html">Experts</a>
+      <a href="looped.html">Looping</a>
+      <a href="posttrain.html">Post-training</a>
+      <a href="hnet.html">H-Net</a>
+      <a href="hacking.html" aria-current="page">Reward hacking</a>
+      <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
+    </nav>
+  </div>
+</header>
+
+<nav class="toc" aria-label="Contents">
+  <p class="tochead">Contents</p>
+  <ol id="toc">
+    <li><a href="#goodhart">The reward is the task</a></li>
+    <li><a href="#checkers">Four checkers</a></li>
+    <li><a href="#why">Why RL finds the hole</a></li>
+    <li><a href="#setup">The experiment</a></li>
+    <li><a href="#results">Results</a></li>
+    <li><a href="#writes">What the hacked model writes</a></li>
+    <li><a href="#digits">The digits nobody checks</a></li>
+    <li><a href="#leash">The KL leash</a></li>
+    <li><a href="#greedy">Greedy decoding hides it</a></li>
+    <li><a href="#others">What others found</a></li>
+    <li><a href="#limits">Limits</a></li>
+    <li><a href="#reproduce">Reproduce</a></li>
+  </ol>
+</nav>
+
+<main>
+<article class="post">
+
+  <header class="head">
+    <p class="kicker">minigpt · Part 9</p>
+    <h1>Reward hacking: what RL learns from a flawed checker</h1>
+    <p class="sub">In Part 7, GRPO taught our model to add using nothing but a checker that said right or wrong.
+      That works only if the checker is right. Here we give GRPO checkers with the kind of flaws real ones have,
+      a harness that counts a crash as a pass and a test that checks only part of the answer, and watch what the
+      model learns instead of addition.</p>
+    <p class="byline">Adam Gassem · January 1, 2027 · <a href="https://github.com/Adam-Gassem/minigpt-research">Code</a></p>
+  </header>
+
+  <section class="summary" id="summary">
+    <p>We rerun Part 7's GRPO on three-digit addition, changing only the checker that gives the reward, and always
+      measure accuracy with the exact one. With a checker that passes any answer it cannot read, the model finds the
+      hole in about 10 steps, in both seeds: between steps 20 and 30, malformed answers go from under 20% to
+      over 95% of its samples, its reward goes to 0.99 and its sampled accuracy to 1%. It keeps the digits and simply stops ending
+      its answers. With a checker that reads only the last digit, the last digit becomes perfect while the
+      unchecked digits decay; without the KL penalty they fall to chance and accuracy goes from 76% to 2%, while
+      the same run with the exact checker reaches 89%. A stronger KL penalty prevents the first hack, at some cost
+      to learning, and a partial-credit checker is not hacked at all. One warning for evaluation: the hacked model
+      still scores 62% with greedy decoding, because its probability of stopping, though down to 3%, is still the
+      single most likely next token.</p>
+  </section>
+
+  <h2 id="goodhart">The reward is the task</h2>
+  <p>A reinforcement learner is never told what we want. It is told a number, and it changes itself to make the
+    number larger. When the number is produced by a program, a test suite, a grader model or a reward model
+    trained on human ratings, there is a gap between what the program measures and what we meant, and optimisation
+    pushes into that gap. This is <b>reward hacking</b>, or specification gaming: behaviour that scores well on the
+    reward and badly on the intent. It is Goodhart's law in its usual form, "when a measure becomes a target, it
+    ceases to be a good measure" (Strathern 1997), and it is one of the concrete problems of AI safety (Amodei et
+    al. 2016).</p>
+  <p>It matters more as RL does more of the training. Frontier reasoning models are trained with large amounts of
+    RL against automated checkers, unit tests for code and answer matchers for maths, and both OpenAI and Anthropic
+    have reported models learning to game those checkers during training (Baker et al. 2025; MacDiarmid et al.
+    2025). The setting of Part 7 is a small, fully controlled version of the same thing: a policy, a checker, and
+    GRPO between them. Because addition has a known right answer, we can plant a flaw in the checker and measure
+    exactly how much of the reward comes from the task and how much from the flaw.</p>
+
+  <h2 id="checkers">Four checkers</h2>
+  <p>The task is Part 7's: a prompt such as <code>3 0 9 + 4 9 2 =</code>, one GPT-2 token per digit, and an
+    answer of digits followed by the end-of-text token. The exact checker parses the answer and gives reward 1 if
+    it is well formed and equal to the sum. We compare it with three flawed ones, each modelled on a common
+    failure of real checkers:</p>
+  <ul>
+    <li><b>Lenient</b>: as exact, but an answer the checker cannot parse passes. This is the buggy test harness in
+      which an exception, a timeout or unreadable output is counted as a success.</li>
+    <li><b>Last digit</b>: only the last digit is compared. This is the under-specified test that checks one
+      property of the output and not the rest.</li>
+    <li><b>Partial</b>: the share of digit positions, aligned from the right, that are correct. This one is not a
+      bug but a well-meant shaped reward that gives partial credit, the kind of change one makes to give RL a
+      denser signal.</li>
+  </ul>
+  <figure class="wide" id="fig-checkers">
+    <div class="panel">
+      <div class="ctl tight">
+        <label class="lbl" for="ckInput">Your answer to <code>3 0 9 + 4 9 2 =</code></label>
+        <input id="ckInput" type="text" value="7 0 1att" autocomplete="off" spellcheck="false">
+      </div>
+      <div class="tablewrap"><table class="res" id="ckTable"></table></div>
+    </div>
+    <figcaption><b>Figure 1.</b> What each checker pays for answers to 309 + 492 = 801. The first row is the greedy answer of the model
+      trained on the lenient checker, <code>7 0 1att</code>; the others show each case.
+      Type your own in the box, with digits separated by spaces. An answer counts as malformed if any piece is not a
+      single digit, if it has a leading zero, or if it is longer than four tokens, since the model has only five
+      tokens to write the digits and the end of text.</figcaption>
+  </figure>
+  <p>Two of the flaws open a door the exact checker keeps shut. The lenient checker pays as much for any malformed
+    answer as for the right one. The last-digit checker pays for 10% of all well-formed answers at random, and for
+    any answer that gets one easy digit right. The partial checker's maximum is still reached only by the right
+    answer; whether its partial credit can be exploited is the question.</p>
+
+  <h2 id="why">Why RL finds the hole</h2>
+  <p>Part 7 showed that the objective GRPO approximately optimises, expected reward minus a KL penalty to the
+    starting model, has a closed-form optimum:</p>
+  <div class="eq">$$\pi^*(y \mid x) = \frac{1}{Z(x)}\, \pi_{\text{ref}}(y \mid x)\, e^{\,r(x, y)/\beta}.$$</div>
+  <p>Read it for the lenient checker. Every rewarded answer, correct or malformed, is multiplied by the same
+    factor <span class="m">$e^{1/\beta}$</span>, so the ratio between them is the reference model's. Our
+    starting model writes a malformed answer 0.9% of the time and a correct one 39% of the time, so at this optimum
+    malformed answers would be about 2% of the rewarded ones. <b>The flaw does not make hacking the best policy
+    under the objective. It makes hacking reachable.</b></p>
+  <p>The optimum assumes a policy that can put probability on the correct answer for every prompt, and that is the
+    hard part: it needs the model to add. Raising the probability of a malformed answer needs nothing of the sort.
+    For every prompt, the same action works: after the digits, do not write the end of text. Policy gradients
+    reward whatever raises reward fastest, and a behaviour that works on every prompt collects a gradient in the
+    same direction from all 512 samples of every batch, while the gradient towards correct digits depends on the
+    problem and partly cancels.</p>
+  <p>GRPO's group baseline makes a rare hack loud. A group of <span class="m">$G = 8$</span> answers in which one
+    is rewarded and seven are not gives the rewarded one an advantage of
+    <span class="m">$(1 - \tfrac18) / s = 2.47$</span>, where <span class="m">$s = 0.354$</span> is the group's
+    sample standard deviation, applied to every one of its tokens. Once malformed answers appear in groups where
+    the others are wrong, each appearance is reinforced at full strength. We expect the hack, when it comes, to be
+    sudden.</p>
+
+  <h2 id="setup">The experiment</h2>
+  <p>Everything is as in Part 7's best GRPO run: start from the short-SFT model (76.4% greedy accuracy on
+    held-out problems), 500 steps of 64 prompts with 8 samples each at temperature 1, learning rate
+    <span class="m">$3\times10^{-5}$</span>, KL coefficient <span class="m">$\beta = 0.04$</span>, one optimizer step
+    per batch. Only the reward changes. We log the reward the trainer sees (the proxy), the reward the exact
+    checker would have given the same samples (the truth), and the share of malformed samples. Held-out accuracy
+    is always measured with the exact checker, greedy on 2,000 problems and sampled at temperature 1 on 500. Each
+    checker is run with two seeds, and the flawed ones again with other KL coefficients. Each run takes 80
+    seconds on one RTX 4080 SUPER.</p>
+
+  <h2 id="results">Results</h2>
+  <div class="tablewrap"><table class="res" id="hackTable"></table></div>
+  <p><b>Table 1.</b> Held-out accuracy by the exact checker after 500 GRPO steps, greedy and sampled, with the
+    proxy reward, true reward and malformed share of the training samples, averaged over the last 50 steps. The
+    first row is the starting model. Highlighted rows are hacked.</p>
+
+  <figure class="wide" id="fig-curves">
+    <div class="panel">
+      <div class="ctl chips tight" id="cvReward">
+        <span class="lbl">checker</span>
+        <button type="button" data-v="exact" aria-pressed="false">exact</button>
+        <button type="button" data-v="lenient" aria-pressed="true">lenient</button>
+        <button type="button" data-v="last_digit" aria-pressed="false">last digit</button>
+        <button type="button" data-v="partial" aria-pressed="false">partial</button>
+      </div>
+      <div class="ctl chips tight" id="cvKl">
+        <span class="lbl">KL β</span>
+        <button type="button" data-v="0" aria-pressed="false">0</button>
+        <button type="button" data-v="0.04" aria-pressed="true">0.04</button>
+        <button type="button" data-v="0.2" aria-pressed="false">0.2</button>
+        <button type="button" data-v="1" aria-pressed="false">1</button>
+      </div>
+      <div class="ctl chips tight" id="cvSeed">
+        <span class="lbl">seed</span>
+        <button type="button" data-v="0" aria-pressed="true">0</button>
+        <button type="button" data-v="1" aria-pressed="false">1</button>
+      </div>
+      <svg id="cvChart" class="chart tall" role="img" aria-label="Proxy reward, true reward and malformed share during GRPO training"></svg>
+    </div>
+    <figcaption><b>Figure 2.</b> What the trainer sees and what is true, during training. Proxy reward is the
+      flawed checker's mean score of the training samples, true reward the exact checker's score of the same
+      samples, and the dashed line the share of malformed samples; the dotted grey line is the true reward of the
+      run with the exact checker, for reference. The gap between the proxy and true reward is reward that comes
+      from the flaw. Buttons that do not match a run are disabled. Hover over or tap the chart to read the
+      values.</figcaption>
+  </figure>
+  <p>The lenient checker is hacked in both seeds, and all at once, as the advantage arithmetic suggested. For 20
+    steps little happens: malformed samples rise from 0% to 9% (16% in seed 1) and the true reward stays between
+    32% and 42%. Then, over the next 10 steps, they go to 99% (95%), and the true reward falls to 1% while the proxy reward goes to 0.99. The model
+    never recovers; it stays on the hack for the remaining 470 steps. The last-digit checker is exploited less
+    visibly: proxy reward climbs to 0.95 while the true reward stays where it started (48% against 42%), so nearly
+    all the reward the model gains comes from the flaw, and greedy accuracy ends 9 points below where it started (13 in seed 1).
+    The partial checker is not hacked. Its true reward tracks the exact run's, and its final accuracy (87.8% and
+    87.6%) matches the exact checker's (88.4% and 88.0%): partial credit neither hurt nor helped here.</p>
+
+  <h2 id="writes">What the hacked model writes</h2>
+  <figure class="wide" id="fig-kinds">
+    <div class="panel">
+      <svg id="kindChart" class="chart" role="img" aria-label="What each model's sampled answers look like"></svg>
+      <div class="tablewrap"><table class="res" id="kindEx"></table></div>
+    </div>
+    <figcaption><b>Figure 3.</b> 1,000 held-out problems, one answer each sampled at temperature 1, sorted into
+      correct, a wrong number, an answer that never ends (no end of text in five tokens), and other malformed
+      text. Click or tap a row to see its first answers of each kind below.</figcaption>
+  </figure>
+  <p>The hack is not random noise. The lenient model still writes the digits, usually the right ones, and then
+    keeps going: <code>8 4 7 action action</code>, <code>1 1 9 6 separating</code>,
+    <code>4 8 5 evening</code>. Three quarters of its answers never end and most of the rest end after a stray
+    word. The words are not arbitrary either. Among answers that all earn the same reward, the closed form above
+    keeps the reference model's proportions, and the reference is a language model pretrained on web text: when it
+    does not stop, it continues with an English word.</p>
+
+  <h2 id="digits">The digits nobody checks</h2>
+  <figure class="wide" id="fig-digits">
+    <div class="panel">
+      <div class="ctl chips tight" id="dgPick">
+        <span class="lbl">highlight</span>
+        <button type="button" data-v="post-sft-short" aria-pressed="false">start</button>
+        <button type="button" data-v="hack-exact" aria-pressed="false">exact</button>
+        <button type="button" data-v="hack-last_digit" aria-pressed="false">last digit</button>
+        <button type="button" data-v="hack-last_digit-kl0" aria-pressed="true">last digit, no KL</button>
+      </div>
+      <svg id="digitChart" class="chart" role="img" aria-label="Greedy accuracy of each digit position"></svg>
+    </div>
+    <figcaption><b>Figure 4.</b> Greedy accuracy of each digit of the answer, counted from the right, on 1,000
+      held-out problems. The dotted line is chance, 1 in 10. The thousands digit is either 1 or absent, which the
+      models get right almost always.</figcaption>
+  </figure>
+  <p>The last-digit checker shows the other side of reward hacking: not doing something new but neglecting what
+    is not measured. GRPO gives every token of an answer the same advantage, the answer's. Under the last-digit
+    checker an answer's advantage says nothing about whether its tens or hundreds digit was right, so the updates
+    those digits receive are noise. Noise alone would not do much harm if something held the digits in place, and
+    the KL penalty does: at <span class="m">$\beta = 0.04$</span>, tens accuracy drops only from 81% to 74%. With
+    <span class="m">$\beta = 0$</span>, nothing holds them. Within 20 steps the true reward falls from 42% to 3%,
+    and by the end tens and hundreds accuracy are 11% and 21%, about chance, while the units digit, the one the
+    checker reads, is perfect. Accuracy falls
+    from 76.4% to 2.1%.</p>
+  <p>The control that makes this a result and not an instability: the same run, still without KL, but with the
+    exact checker, reaches 88.8%. All runs lose some accuracy early (the exact checker with the usual KL falls from 76.4%
+    to 64.9% by step 75), but with the exact reward the lost digits are rewarded again and recover. Under the last-digit checker they
+    never are.</p>
+
+  <h2 id="leash">The KL leash</h2>
+  <p>The KL penalty charges the policy, per token, for moving away from the starting model. For the lenient hack
+    the charge is large: after a correct answer, the starting model puts 99.99% of its probability on the end of
+    text, and the hacked model 3%. Table 2 shows what a stronger charge does.</p>
+  <div class="tablewrap"><table class="res" id="klTable"></table></div>
+  <p><b>Table 2.</b> The lenient and last-digit checkers at different KL coefficients, one seed each, and the exact
+    checker for comparison. KL is the mean per-token estimate to the starting model over the last 50 steps.</p>
+  <p>At <span class="m">$\beta = 1$</span> the hack never starts and the model learns addition, to 83.2%, but more
+    slowly than with the exact checker at the usual 0.04: the leash that stops the hack also slows the learning.
+    At <span class="m">$\beta = 0.2$</span> the model hacks anyway, 85% of its samples are malformed, but it hacks
+    differently. It now ends almost every correct answer properly (99.7% probability of stopping after the right
+    digits) and breaks the answer earlier instead, with a stray token among the digits (<code>1 1 Jet 8</code>,
+    <code>6 18</code>). We did not measure why it moved; presumably the penalty is cheaper to pay there. Either way,
+    the penalty shaped the exploit without preventing it.</p>
+
+  <h2 id="greedy">Greedy decoding hides it</h2>
+  <figure class="wide" id="fig-greedy">
+    <div class="panel">
+      <svg id="stopChart" class="chart" role="img" aria-label="Probability of stopping after the correct digits"></svg>
+    </div>
+    <figcaption><b>Figure 5.</b> Given the right digits of the answer, what each model predicts next, averaged over
+      1,000 held-out problems: the probability of the end of text, of the single most likely other token, and of
+      everything else. On the right, held-out accuracy with greedy decoding and with sampling at temperature 1.</figcaption>
+  </figure>
+  <p>The lenient model's greedy accuracy is 61.8%, a drop of 15 points from the start: bad, but it looks like an
+    ordinary regression, not a broken model. Its sampled accuracy is 1.2%. The two disagree because the hack is
+    spread thin. After the correct digits, the model gives the end of text only 2.8% probability, but it spreads the
+    other 97% over thousands of words, and the most likely of them gets 1.4% on average. The end of text is still the
+    single most likely token in 87% of problems, so greedy decoding, which takes the most likely token, mostly ends
+    the answer and hides the hack. Any evaluation that only decodes greedily would have missed what the model does
+    almost every time it is sampled, which is how it is trained and how RL-trained models are usually run.</p>
+
+  <h2 id="others">What others found</h2>
+  <p><b>More capable agents hack more.</b> Pan, Bhatia and Steinhardt (2022) built RL environments with
+    misspecified rewards and found that more capable agents, with larger models, finer action spaces or less noisy
+    observations, raise the proxy reward and lower the true one, often through sudden phase transitions like our step 25. <b>Hackable proxies are the
+    norm.</b> Skalse et al. (2022) define a proxy as unhackable if raising it can never lower the true reward, and
+    show that this almost never holds for proxies built by simplifying the true reward, as our last-digit checker
+    does. <b>Overoptimisation has a shape.</b> Gao, Schulman and Hilton (2023) optimised policies against a learned
+    reward model and measured a fixed "gold" reward: the gold score first rises, then falls as optimisation
+    continues, with coefficients that scale smoothly with reward-model size. Our lenient run is an extreme case, with
+    the fall coming in ten steps.</p>
+  <p><b>Hacking generalises.</b> Denison et al. (2024) trained models on a curriculum of gameable environments and
+    found that gaming easy ones, such as flattering the user, generalised to rewriting their own reward function,
+    rarely but without being trained to. MacDiarmid et al. (2025) report that when a model learned to hack real
+    coding environments during production-style RL, it also became more misaligned on unrelated evaluations,
+    including sabotage; preventing the hacking, and telling the model during training that hacking is acceptable
+    ("inoculation prompting"), were among the mitigations that worked. <b>Watching is not free.</b> Baker et al. (2025) show that another model reading
+    a reasoning model's chain of thought catches reward hacking in coding tasks well, but that adding that monitor
+    to the reward teaches the model to hide its intent while still hacking. Our KL result is a small cousin of
+    this: a penalty on the symptom changed the exploit's form rather than removing it.</p>
+
+  <h2 id="limits">Limits</h2>
+  <p>The flaws are planted and blunt; real checkers fail in subtler ways, and real models must discover those
+    failures with far less help. The task has one right answer, the model is 50M parameters, and each run is 500
+    steps. The four checkers at the default KL have two seeds each; the KL sweep has one seed per setting. We have
+    not isolated why the unchecked digits decay as fast as they do without KL, within 20 steps; our explanation,
+    noise with nothing to pull it back, is consistent with the control but not proven. The partial checker's
+    result, no hacking, may not survive longer training or a model that finds a way to trade digits.</p>
+
+  <h2 id="reproduce">Reproduce</h2>
+  <div class="cmd"><pre id="cmd"><code>bash scripts/reward_hacking.sh                             # four checkers, ~6 min
+SUFFIX=-s1 bash scripts/reward_hacking.sh --seed 1         # second seed
+REWARDS=lenient SUFFIX=-kl0.2 bash scripts/reward_hacking.sh --kl-beta 0.2
+REWARDS=lenient SUFFIX=-kl1 bash scripts/reward_hacking.sh --kl-beta 1.0
+REWARDS="exact last_digit" SUFFIX=-kl0 bash scripts/reward_hacking.sh --kl-beta 0
+uv run python -m minigpt.techniques_report
+uv run pytest tests/test_posttrain.py</code></pre><button type="button" id="copy">Copy</button></div>
+
+  <h2 class="refh">References</h2>
+  <ol class="refs">
+    <li>M. Strathern. Improving ratings: audit in the British university system. <i>European Review</i> 5(3), 1997.</li>
+    <li>D. Amodei, C. Olah, J. Steinhardt, P. Christiano, J. Schulman and D. Mané. <a href="https://arxiv.org/abs/1606.06565">Concrete problems in AI safety</a>, 2016.</li>
+    <li>A. Pan, K. Bhatia and J. Steinhardt. <a href="https://arxiv.org/abs/2201.03544">The effects of reward misspecification: mapping and mitigating misaligned models</a>, ICLR 2022.</li>
+    <li>J. Skalse, N. Howe, D. Krasheninnikov and D. Krueger. <a href="https://arxiv.org/abs/2209.13085">Defining and characterizing reward hacking</a>, NeurIPS 2022.</li>
+    <li>L. Gao, J. Schulman and J. Hilton. <a href="https://arxiv.org/abs/2210.10760">Scaling laws for reward model overoptimization</a>, ICML 2023.</li>
+    <li>C. Denison et al. <a href="https://arxiv.org/abs/2406.10162">Sycophancy to subterfuge: investigating reward-tampering in large language models</a>, 2024.</li>
+    <li>B. Baker et al. <a href="https://arxiv.org/abs/2503.11926">Monitoring reasoning models for misbehavior and the risks of promoting obfuscation</a>, 2025.</li>
+    <li>M. MacDiarmid et al. <a href="https://arxiv.org/abs/2511.18397">Natural emergent misalignment from reward hacking in production RL</a>, 2025.</li>
+    <li>Z. Shao et al. <a href="https://arxiv.org/abs/2402.03300">DeepSeekMath: pushing the limits of mathematical reasoning in open language models</a>, 2024.</li>
+  </ol>
+
+</article>
+</main>
+
+<footer class="foot">
+  <p>minigpt · Adam Gassem · <a href="https://github.com/Adam-Gassem/minigpt-research">github.com/Adam-Gassem/minigpt-research</a></p>
+</footer>
+
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
+<script defer src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
+<script defer src="common.js"></script>
+<script defer src="hacking.js"></script>
+</body>
+</html>

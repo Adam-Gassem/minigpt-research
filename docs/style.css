@@ -409,3 +409,9 @@ input[type=range] { accent-color: var(--accent); width: 170px; height: 44px; }
 .pgstatus { margin: 10px 0 4px; font: 14px var(--sans); color: var(--mute); min-height: 1.4em; }
 #pgBase label { display: inline-flex; align-items: center; gap: 6px; }
 .partinfo { margin: 12px 0 0; font: 15px/1.55 var(--sans); min-height: 4.6em; }
+
+/* Part 9: reward hacking */
+#ckInput { font: 16px var(--mono); color: var(--ink); background: var(--bg); border: 1px solid var(--line); border-radius: 8px; padding: 8px 12px; min-height: 40px; width: min(240px, 100%); }
+#fig-checkers .tablewrap, #fig-kinds .tablewrap { margin-bottom: 0; }
+#fig-kinds .tablewrap .res { min-width: 0; }
+.chips button:disabled { opacity: .35; cursor: default; }

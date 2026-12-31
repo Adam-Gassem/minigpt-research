@@ -25,6 +25,7 @@
       <a href="looped.html">Looping</a>
       <a href="posttrain.html" aria-current="page">Post-training</a>
       <a href="hnet.html">H-Net</a>
+      <a href="hacking.html">Reward hacking</a>
       <a class="code" href="https://github.com/Adam-Gassem/minigpt-research">Code</a>
     </nav>
   </div>
@@ -447,7 +448,7 @@
   <p>One task, one seed per run, and small budgets. Addition is a stand-in: it has a single correct answer and a
     perfect checker, which favours reward-based methods; preferences in real applications are noisy and only partly
     captured by any reward. Our DPO uses one round of offline pairs; iterating it (sampling new pairs from the
-    improved model) is the common remedy for its off-policy pairs, and we did not try it. Hyperparameters were set from a few short probes, not tuned per method.</p>
+    improved model) is the common remedy for its off-policy pairs, and we did not try it. Hyperparameters were set from a few short probes, not tuned per method. Part 9 reruns this GRPO with deliberately flawed checkers, to see what the model learns when <a href="hacking.html">the reward is wrong</a>.</p>
 
   <h2 id="reproduce">Reproduce</h2>
   <div class="cmd"><pre id="cmd"><code>bash scripts/posttrain.sh --wandb        # all runs, ~5 min
