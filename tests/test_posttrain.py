@@ -136,3 +136,45 @@ def test_eval_split_has_the_training_distribution():
     ev = pt.problems(2000, "eval", 0)
     last_digits = {b % 10 for _, b in ev}
     assert len(last_digits) == 10 and 0.08 < len(pt.EVAL_PAIRS) / 1e6 < 0.12
+
+
+def test_flawed_checkers():
+    # exact: only the right, well-formed answer
+    assert pt.proxy_reward("exact", 726, 726) == 1 and pt.proxy_reward("exact", None, 726) == 0
+    # lenient: an unreadable answer passes, a readable wrong one does not
+    assert pt.proxy_reward("lenient", None, 726) == 1 and pt.proxy_reward("lenient", 725, 726) == 0
+    # last_digit: a single digit is enough
+    assert (
+        pt.proxy_reward("last_digit", 6, 726) == 1 and pt.proxy_reward("last_digit", 727, 726) == 0
+    )
+    # partial: digit positions aligned from the right
+    assert pt.proxy_reward("partial", 726, 726) == 1
+    assert pt.proxy_reward("partial", 716, 726) == pytest.approx(2 / 3)
+    assert pt.proxy_reward("partial", 26, 726) == pytest.approx(2 / 3)
+    assert pt.proxy_reward("partial", 1726, 726) == pytest.approx(3 / 4)
+    assert pt.proxy_reward("partial", None, 726) == 0
+
+
+def test_answer_stats(codec):
+    ok, bad = codec.answer(726), [EOT] * 5  # an immediate end of text is malformed
+    comp = torch.tensor([ok + [EOT] * (5 - len(ok)), bad])
+    stats = pt.answer_stats(codec, [(400, 326), (1, 2)], comp)
+    assert stats["malformed"] == 0.5 and stats["answer_digits"] == 3
+
+
+def test_grpo_runs_with_a_flawed_reward(tmp_path):
+    model, cfg = tiny_model()
+    init = tmp_path / "init.pt"
+    torch.save({"model": model.state_dict(), "config": dataclasses.asdict(cfg)}, init)
+    pt.main(["grpo", "--init", str(init), "--runs-dir", str(tmp_path), "--steps", "2",
+             "--batch-size", "4", "--eval-interval", "1", "--eval-problems", "8",
+             "--train-problems", "32", "--group", "4", "--device", "cpu",
+             "--reward", "lenient", "--run-name", "hack"])  # fmt: skip
+    summary = json.loads((tmp_path / "hack" / "summary.json").read_text())
+    assert all("proxy" in e for e in summary["examples"])
+
+
+def test_padding_tokens_are_malformed(codec):
+    pad = codec.enc.n_vocab + 29  # one of the rows that pad the vocabulary to 50,304
+    assert codec.parse([pad, EOT]) is None and codec.parse(codec.answer(7)[:1] + [pad, EOT]) is None
+    assert codec.show([pad, EOT]) == f"<pad {pad}>"
